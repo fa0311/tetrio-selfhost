@@ -162,7 +162,8 @@ export function patchClientJavaScript(
         if (url.username || url.password) return candidate
         const websocket = url.protocol === 'ws:' || url.protocol === 'wss:'
         url.protocol = websocket ? (local.protocol === 'https:' ? 'wss:' : 'ws:') : local.protocol
-        url.host = local.host
+        url.hostname = local.hostname
+        url.port = local.port
         replacements++
         return url.toString()
       })

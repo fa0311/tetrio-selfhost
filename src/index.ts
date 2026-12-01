@@ -34,8 +34,8 @@ export { buildMockIncomingGarbage } from './garbage'
 
 const help = `tetrio-selfhost (experimental; requires Bun)
 
-  bun run dev download [--port 3000] [--dir .tetrio-selfhost] [--max-resource-mib 20]
-  bun run dev serve    [--port 3000] [--dir .tetrio-selfhost] [--no-on-demand-assets] [--no-experimental-game-setup] [--experimental-self-reported-attacks] [--experimental-bot-board] [--experimental-zenith-nohold] [--experimental-zenith-gravity] [--experimental-zenith-standard-mods] [--allow-origin https://tunnel-host.example]
+  bun run dev download [--port 3000] [--local-backend ORIGIN] [--dir .tetrio-selfhost] [--max-resource-mib 20]
+  bun run dev serve    [--port 3000] [--local-backend ORIGIN] [--dir .tetrio-selfhost] [--no-on-demand-assets] [--no-experimental-game-setup] [--experimental-self-reported-attacks] [--experimental-bot-board] [--experimental-zenith-nohold] [--experimental-zenith-gravity] [--experimental-zenith-standard-mods] [--allow-origin https://tunnel-host.example]
   bun run dev bot --debug-port PORT --target-id ID --server-port PORT --interval-ms MS --seed N [--cycles N] [--require-custom-game] [--join-room ABCD] [--wait-ms MS]
   bun run dev observe-board --debug-port PORT --target-id ID --server-port PORT [--plan-l] [--plan-initial]
   bun run dev play-l --debug-port PORT --target-id ID --server-port PORT
@@ -74,6 +74,9 @@ result/opponent/ranking/persistence, no complete/official combinations, and no
 guarantee the client performs any effect. Use independently network-isolated
 disposable browsers only, never official accounts.
 
+--local-backend ORIGIN selects the loopback HTTP origin used by the client and
+the server port. Use the same value with download and serve, for example
+--local-backend http://localhost:4100. The default is http://127.0.0.1:PORT.
 Downloads public HTML and a bounded set of same-origin scripts and assets without credentials.
 The local mock server listens on 127.0.0.1 only. Do not use real credentials.
 observe-board --plan-l adds an optional read-only ONLY-L-r=0 static-board
@@ -156,7 +159,8 @@ const BOT_WARNING =
 
 function args(argv: string[]) {
   const command = argv[0] ?? 'help'
-  let port = 3000
+  let explicitPort: number | undefined
+  let backend: URL | undefined
   let dir = '.tetrio-selfhost'
   let experimentalGameSetup = true
   let experimentalSelfReportedAttacks = false
@@ -190,8 +194,16 @@ function args(argv: string[]) {
     return url.origin
   }
   for (let i = 1; i < argv.length; i++) {
-    if (argv[i] === '--port') port = Number(argv[++i])
-    else if (argv[i] === '--dir') dir = argv[++i] ?? ''
+    if (argv[i] === '--port') explicitPort = Number(argv[++i])
+    else if (argv[i] === '--local-backend') {
+      const value = argv[++i] ?? ''
+      if (
+        !/^http:\/\/(localhost|127\.0\.0\.1)(?::[0-9]+)?\/?$/i.test(value) ||
+        !URL.canParse(value)
+      )
+        throw new Error('--local-backend expects an HTTP origin on localhost or 127.0.0.1')
+      backend = new URL(value)
+    } else if (argv[i] === '--dir') dir = argv[++i] ?? ''
     else if (argv[i] === '--experimental-game-setup') sawGameSetupOn = true
     else if (argv[i] === '--no-experimental-game-setup') sawGameSetupOff = true
     else if (argv[i] === '--experimental-self-reported-attacks')
@@ -234,6 +246,12 @@ function args(argv: string[]) {
     throw new Error('--experimental-zenith-standard-mods only applies to serve')
   if (command === 'download' && allowedOrigins.length > 0)
     throw new Error('--allow-origin only applies to serve')
+  const backendPort = backend ? Number(backend.port || '80') : undefined
+  if (backendPort !== undefined && explicitPort !== undefined && backendPort !== explicitPort)
+    throw new Error('--port must match the port in --local-backend')
+  if (experimentalBotBoard && backend && backend.hostname !== '127.0.0.1')
+    throw new Error('--experimental-bot-board requires a 127.0.0.1 backend')
+  const port = explicitPort ?? backendPort ?? 3000
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port')
   if (!dir) throw new Error('Invalid directory')
   if (!Number.isInteger(maxResourceMiB) || maxResourceMiB < 1 || maxResourceMiB > 256)
@@ -242,7 +260,7 @@ function args(argv: string[]) {
     command,
     port,
     dir: resolve(dir),
-    origin: `http://127.0.0.1:${port}`,
+    origin: `http://${backend?.hostname ?? '127.0.0.1'}:${port}`,
     experimentalGameSetup,
     experimentalSelfReportedAttacks,
     experimentalBotBoard,
@@ -358,7 +376,9 @@ export async function main(argv = process.argv.slice(2)) {
     throw new Error(`Cannot read ${file}; run download first`)
   }
   if (stored.origin !== origin)
-    throw new Error(`Client was patched for ${stored.origin}; re-run download with --port ${port}`)
+    throw new Error(
+      `Client was patched for ${stored.origin}; re-run download with --local-backend ${origin}`,
+    )
   startServer(stored.client, port, experimentalGameSetup, {
     experimentalSelfReportedAttacks,
     experimentalBotBoard,
