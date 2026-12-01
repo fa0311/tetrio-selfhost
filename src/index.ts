@@ -37,6 +37,7 @@ const help = `tetrio-selfhost (experimental; requires Bun)
   bun run dev download [--port 3000] [--local-backend ORIGIN] [--dir .tetrio-selfhost] [--max-resource-mib 20]
   bun run dev serve    [--port 3000] [--local-backend ORIGIN] [--dir .tetrio-selfhost] [--no-on-demand-assets] [--no-experimental-game-setup] [--experimental-self-reported-attacks] [--experimental-bot-board] [--experimental-zenith-nohold] [--experimental-zenith-gravity] [--experimental-zenith-standard-mods] [--allow-origin https://tunnel-host.example]
   bun run dev bot --debug-port PORT --target-id ID --server-port PORT --interval-ms MS --seed N [--cycles N] [--require-custom-game] [--join-room ABCD] [--wait-ms MS]
+  bun run dev headless-rpc [--snapshot PATH]
   bun run dev observe-board --debug-port PORT --target-id ID --server-port PORT [--plan-l] [--plan-initial]
   bun run dev play-l --debug-port PORT --target-id ID --server-port PORT
   bun run dev play-initial --debug-port PORT --target-id ID --server-port PORT
@@ -275,6 +276,11 @@ function args(argv: string[]) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  if (argv[0] === 'headless-rpc') {
+    const { runHeadlessRpcCli } = await import('./headless-rpc-cli')
+    await runHeadlessRpcCli(argv.slice(1))
+    return
+  }
   if (argv[0] === 'bot') {
     const rest = argv.slice(1)
     if (rest.length === 1 && (rest[0] === '--help' || rest[0] === '-h' || rest[0] === 'help')) {

@@ -2,6 +2,107 @@
 
 An **experimental, incomplete** local TETR.IO-compatible mock backend. It is not an official server. The project targets Bun and uses Hono, Vite+ and the OXC parser. It is intended for local protocol experiments, not access to the official service.
 
+## Headless bot SDK
+
+Run the client engine from your local snapshot with Bun. The SDK needs Bun and `client.json`. It loads the engine and Ribbon codec from client build `87d8835cc.0b7c2d482899.20261118T194502` at runtime. It verifies each code section before running it. Offline play makes no network requests.
+
+```sh
+bun examples/headless-bot.ts .tetrio-selfhost/client.json 42 100
+```
+
+The arguments are the snapshot path, seed, and turn limit. The example uses the repository's board planner and prints the resulting board and counters. The existing `download` command in [Setup](#setup) saves a local snapshot. The downloaded build must match the supported engine.
+
+After `bun run build`, import the SDK from `tetrio-selfhost/headless`.
+
+```ts
+import { loadHeadlessEngine } from 'tetrio-selfhost/headless'
+
+const engine = await loadHeadlessEngine()
+const game = await engine.createGame({ seed: 42 })
+
+const state = game.advance(1, [
+  { type: 'keydown', key: 'hardDrop' },
+  { type: 'keyup', key: 'hardDrop' },
+])
+console.log(state.piecesPlaced, state.falling, state.next)
+```
+
+- `createGame(options)` accepts a seed, custom room rules and optional handling settings. You can pass the local mock's player options from `game.ready`.
+- `snapshot()` returns a detached copy of the board, falling piece, hold, queue, and counters.
+- `advance(frames, inputs)` applies inputs to the first frame and advances up to 600 frames. Supply input subframes in order between 0 inclusive and 1 exclusive. With no inputs, the engine advances gravity and other timers.
+- `exportReplay()` returns the client's native replay data as a JavaScript object.
+
+### Join a local custom room
+
+Start the compatible backend with game setup enabled, then create a custom room. Pass its ID to `connectHeadlessRoom` and have the host start the match. The bot connects to `127.0.0.1` on the specified port. Its game initializes from the room's assigned rules, seed, and game ID.
+
+```ts
+import { connectHeadlessRoom, loadHeadlessEngine } from 'tetrio-selfhost/headless'
+
+const engine = await loadHeadlessEngine()
+const room = await connectHeadlessRoom(engine, { roomId: 'ABCD', port: 3000 })
+
+try {
+  while (['lobby', 'ready', 'starting'].includes(room.status().phase)) await Bun.sleep(50)
+  if (room.status().phase === 'playing') {
+    room.advance(1, [
+      { type: 'keydown', key: 'hardDrop' },
+      { type: 'keyup', key: 'hardDrop' },
+    ])
+    room.forfeit()
+  }
+} finally {
+  room.close()
+}
+```
+
+Advance live matches at 60 frames per second. The caller drives the clock. The SDK sends native replay frames to other room members and exchanges garbage through the backend's 1v1 bridge. After a match ends, `status()` reports the outcome. Read the bot's game statistics from its snapshot or replay. The backend's result board uses its default statistics for the bot. A host-started rematch initializes a fresh game.
+
+### JSON-RPC over stdio
+
+Start `bun src/headless-rpc-cli.ts --snapshot .tetrio-selfhost/client.json` as a child process. After building, you can run `bun dist/headless-rpc-cli.mjs` or use the `tetrio-headless-rpc` executable. Send one UTF-8 JSON-RPC 2.0 request per line to stdin. Each line can be up to 1 MiB. Read responses from stdout and logs from stderr. Requests run in order. Notifications do not produce a response. Close stdin to stop the process and release any room connection.
+
+| Method | Named parameters | Result |
+| --- | --- | --- |
+| `engine.info` | — | Supported client build |
+| `game.create` | `options` optional | New offline game state |
+| `game.snapshot` | — | Current game state |
+| `game.advance` | `frames`, `inputs` optional | Game state after the step |
+| `game.exportReplay` | — | Native replay object |
+| `room.connect` | `roomId`, `port` optional, `username` optional | Room status |
+| `room.status` | — | Room status or `null` |
+| `room.forfeit` | — | `null` |
+| `room.close` | — | `null` |
+
+Each process tracks one offline game and at most one room. When connected to a room, `game.snapshot`, `game.advance`, and `game.exportReplay` address that room's game. Poll `room.status` until its phase is `playing` before advancing it.
+
+```python
+import json
+import subprocess
+
+with subprocess.Popen(
+    ["bun", "src/headless-rpc-cli.ts"],
+    stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE,
+    text=True,
+) as bot:
+    def call(id, method, **params):
+        request = {"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+        bot.stdin.write(json.dumps(request) + "\n")
+        bot.stdin.flush()
+        reply = json.loads(bot.stdout.readline())
+        if "error" in reply:
+            raise RuntimeError(reply["error"])
+        return reply["result"]
+
+    call(1, "game.create", options={"seed": 42})
+    state = call(2, "game.advance", frames=1, inputs=[
+        {"type": "keydown", "key": "hardDrop"},
+        {"type": "keyup", "key": "hardDrop"},
+    ])
+    print(state["piecesPlaced"])
+```
+
 ## Setup
 
 ```sh

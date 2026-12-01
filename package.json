@@ -4,6 +4,7 @@
   "private": true,
   "description": "Experimental local TETR.IO-compatible server and client patcher",
   "bin": {
+    "tetrio-headless-rpc": "./dist/headless-rpc-cli.mjs",
     "tetrio-selfhost": "./dist/index.mjs"
   },
   "files": [
@@ -18,6 +19,10 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
+    },
+    "./headless": {
+      "types": "./dist/headless.d.mts",
+      "import": "./dist/headless.mjs"
     }
   },
   "scripts": {
