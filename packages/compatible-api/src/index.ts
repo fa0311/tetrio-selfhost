@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { MiddlewareHandler } from 'hono'
 import { createApi, type ApiOptions } from './api'
 
+export type { OidcOptions } from './oidc'
 export { createApi, type ApiOptions } from './api'
 export { createRibbonServer, type RibbonSocketData } from './ribbon'
 

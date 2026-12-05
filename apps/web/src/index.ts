@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 import { Hono } from 'hono'
 import { resolve } from 'node:path'
-import { createCompatibleApi } from '@tetrio-selfhost/compatible-api'
+import { createCompatibleApi, type OidcOptions } from '@tetrio-selfhost/compatible-api'
 import { createFrontendProxy, type DownloadedClient } from '@tetrio-selfhost/frontend-proxy'
 import { isValidLocalBoardOrigin } from '@tetrio-selfhost/frontend-proxy/bot-board-patch'
 import { createRibbonServer, type RibbonSocketData } from '@tetrio-selfhost/compatible-api/ribbon'
 import { logger } from 'hono/logger'
+import { readOidcOptions, withOidcEntry } from './oidc-entry'
 
 export { createApi } from '@tetrio-selfhost/compatible-api/api'
 export {
@@ -105,6 +106,7 @@ export async function main(argv = process.argv.slice(2)) {
     return
   }
   startServer(undefined, port, true, {
+    oidc: readOidcOptions(process.env),
     localOrigin: origin,
     experimentalBotBoard: new URL(origin).hostname === '127.0.0.1',
     experimentalZenithStandardMods: true,
@@ -116,11 +118,12 @@ export async function main(argv = process.argv.slice(2)) {
   if (allowedOrigins.length > 0)
     console.warn(`Trusted extra browser origins: ${allowedOrigins.join(', ')}`)
   console.warn(
-    'Only a subset of the protocol is implemented. Never enter real credentials; upstream URLs may remain in the client.',
+    'Only a subset of the protocol is implemented. Never enter official TETR.IO credentials; upstream URLs may remain in the client.',
   )
 }
 
 export interface ServerOptions {
+  oidc?: OidcOptions
   /**
    * Back-compat no-op. Custom 1v1 garbage is self-reported (cheat-able)
    * whenever game setup is on; the flag only still requires game setup.
@@ -278,8 +281,20 @@ export function startServer(
       'Experimental local-only Zenith standard-mods fragments: fake floor 8 unlock, unverified client config only, no scoring/tower/official compatibility.',
     )
   }
-  const app = new Hono()
-    .use('*', logger())
+  const log = logger()
+  const app = new Hono().use('*', (c, next) =>
+    options.oidc && c.req.path === '/api/oidc/callback' ? next() : log(c, next),
+  )
+  if (options.oidc) {
+    app.use('*', async (c, next) => {
+      await next()
+      if (
+        (c.req.path === '/' || c.req.path === '/index.html') &&
+        c.res.headers.get('Content-Type')?.startsWith('text/html')
+      )
+        c.res = withOidcEntry(c.res)
+    })
+  }
 
   const frontend = createFrontendProxy({
     ...options,
@@ -289,6 +304,7 @@ export function startServer(
   })
   const api = createCompatibleApi({
     ribbonEndpoint: '/ribbon/local',
+    oidc: options.oidc,
     publicRooms: () => ribbon.publicRooms(),
     getClientVersion: frontend.getClientVersion,
     experimentalZenithNohold: !!options.experimentalZenithNohold,

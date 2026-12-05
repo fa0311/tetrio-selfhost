@@ -136,7 +136,7 @@ Open `http://127.0.0.1:3000`. The web app fetches public HTML, JavaScript, and s
 
 Use `bun run web:dev --local-backend http://localhost:4100` to set the loopback host and port used in patched client URLs. An explicit `--port` must match the port in `--local-backend`. The board observer is enabled when the backend host is `127.0.0.1`. The standalone server can also be built with `bun run build` and run with `bun dist/index.mjs`.
 
-For a tunnel that terminates TLS, set the public browser origin with repeatable `--allow-origin https://<public-host>`. The mock is designed for local guest sessions and binds to loopback. Use local guest credentials only.
+For a tunnel that terminates TLS, set the public browser origin with repeatable `--allow-origin https://<public-host>`. The mock is designed for local guest sessions and binds to loopback. Use guest sessions or configure a separate OIDC provider.
 
 - `packages/compatible-api` exports Hono middleware through `createCompatibleApi(options).middleware` and provides the shared user lookup for Ribbon.
 - `packages/frontend-proxy` exports the caching Hono router through `createFrontendProxy(options)`.
@@ -148,11 +148,56 @@ For a tunnel that terminates TLS, set the public browser origin with repeatable 
 
 Use `bun run headless:rpc` for the RPC process and `bun run browser:bot-board --help` for the board bot. Other browser commands are `browser:bot`, `browser:observe-board`, `browser:play-l`, and `browser:play-initial`.
 
+## OIDC sign-in
+
+Configure an OpenID Connect client for Authorization Code flow with PKCE (S256).
+Register the web app's public callback URL with the provider, then set:
+
+```dotenv
+OIDC_ISSUER=https://id.example.com
+OIDC_CLIENT_ID=tetrio-selfhost
+OIDC_CLIENT_SECRET=your-client-secret
+OIDC_REDIRECT_URI=http://127.0.0.1:3000/api/oidc/callback
+```
+
+Bun loads these variables from the environment or a local `.env` file. Omit
+`OIDC_CLIENT_SECRET` for a public client. Confidential clients default to
+`client_secret_basic`; set `OIDC_TOKEN_ENDPOINT_AUTH_METHOD=client_secret_post` if
+the provider requires it. The issuer uses HTTPS. The callback uses HTTPS for
+public deployments and can use HTTP on loopback. For a TLS-terminating tunnel,
+use its public callback URL and pass the same public origin with `--allow-origin`.
+
+When configured, the welcome form sends the email as the provider's `login_hint`.
+After sign-in, the provider's issuer and subject identify the local player.
+Accounts and game sessions are stored in memory and reset on restart.
+The email hint is for pre-filling the provider's sign-in form. The provider
+determines which account is authenticated.
+
+To configure the backend independently of `apps/web`, pass `oidc` in the
+`createCompatibleApi` middleware options:
+
+```ts
+const api = createCompatibleApi({
+  ribbonEndpoint: '/ribbon/local',
+  oidc: {
+    issuer: 'https://id.example.com',
+    clientId: 'tetrio-selfhost',
+    redirectUri: 'https://game.example.com/api/oidc/callback',
+    // Set clientSecret for a confidential client.
+  },
+})
+app.use('/api/*', api.middleware)
+```
+
+The middleware accepts `POST /api/oidc/start` with JSON `{ "email": "..." }`.
+Navigate to the returned `authorizationUrl` in the same browser. The callback
+sets up the bundled client's session and returns to `/`.
+
 ## Mock API
 
 The HTTP API implements a small subset of the game API and Channel API, including `/api/server/environment`, `/api/server/ribbon`, `/api/users/me`, mock authentication and anonymous join. JSON and theorypack are supported. A local fixture bot can authenticate with username `LocalBot` and password `local-bot` (token `local-bot-token`); these are insecure test values. Users and rooms are memory-only and disappear on restart.
 
-Only `/api/users/authenticate` and `/api/users/anonymousJoin` read request bodies, through a shared bounded reader (64 KiB, 65,536 reads; empty chunks count but are not retained). Over-limit bytes/chunks return static `413 { success: false, ... }` with no user created; empty/unreadable/malformed bodies keep the existing static `400`. `Content-Length` is only an early reject when safely parsed above the limit and is otherwise still stream-enforced. Observed request aborts are checked around body reads and before handling; cancellation is best-effort and cannot interrupt a read that never resolves or undo an already committed response. This bounds buffered memory for local mock users only; it is not a full slow-client/deadline defense (slow streaming can still hold a connection) and claims no upstream/network protection. In a disconnected browser, a build with the size cap returned HTTP 200 for anonymous join and reached HOME; this trial preceded the later request-abort checks.
+`/api/users/authenticate`, `/api/users/anonymousJoin`, and the optional OIDC start route read request bodies through a shared bounded reader (64 KiB, 65,536 reads; empty chunks count but are not retained). The two mock user endpoints return static `413 { success: false, ... }` for over-limit bytes/chunks with no user created; empty/unreadable/malformed bodies keep the existing static `400`. `Content-Length` is only an early reject when safely parsed above the limit and is otherwise still stream-enforced. Observed request aborts are checked around body reads and before handling; cancellation is best-effort and cannot interrupt a read that never resolves or undo an already committed response. This bounds buffered memory for local mock users only; it is not a full slow-client/deadline defense (slow streaming can still hold a connection) and claims no upstream/network protection. In a disconnected browser, a build with the size cap returned HTTP 200 for anonymous join and reached HOME; this trial preceded the later request-abort checks.
 
 Requests to exactly `/api` or below `/api/` carry a narrow advisory browser-origin guard: when an HTTP `Origin` header is present, it must exactly equal the request URL origin (same-origin, so the same-port local frontend passes on any loopback hostname such as `127.0.0.1` or `localhost`), otherwise the server returns a static `403` before any body decode, with no CORS headers, cookies, or echoed origin/body. Requests without `Origin` (non-browser bots, same as the existing WebSocket rule) still proceed. This only blunts simple cross-origin browser writes such as a `text/plain` JSON `anonymousJoin` that would otherwise create fixture accounts; it is not authentication and promises no DNS-rebinding immunity for arbitrary non-browsers (which can spoof or omit headers), no network isolation, and no full CSRF protection. The Ribbon WebSocket upgrade applies the equivalent same-origin host check (the upgrade URL uses a `ws(s)` scheme while `Origin` carries the `http(s)` page origin, so hostname plus port are compared); non-API asset routes keep their existing behavior. A disconnected anonymous-browser trial of this guard received HTTP 200 from `anonymousJoin` and reached the home screen; its network event did not establish whether an Origin header was present on the wire.
 

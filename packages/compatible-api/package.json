@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "hono": "^4.10.0",
-    "msgpackr": "^1.11.5"
+    "msgpackr": "^1.11.5",
+    "openid-client": "^6.9.1"
   }
 }

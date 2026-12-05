@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { Packr, unpack } from 'msgpackr'
+import { registerOidcRoutes, type OidcOptions } from './oidc'
 import type { PublicRoomListing } from './ribbon'
 
 /** Local fixtures only. Tokens and passwords must never be real TETR.IO credentials. */
@@ -17,6 +18,7 @@ export interface ApiOptions {
   /** Local public room snapshots; omitted for a standalone empty mock. */
   publicRooms?: () => readonly PublicRoomListing[]
   users?: readonly MockUser[]
+  oidc?: OidcOptions
   /** IDs for the bundled client; override together when serving another snapshot. */
   clientVersion?: { buildId?: string; commitId?: string; serverCycle?: string }
   getClientVersion?: () => ApiOptions['clientVersion']
@@ -47,7 +49,7 @@ export interface ApiOptions {
  * api.findUserByToken(token) shares fixture and anonymous users with Ribbon.
  * The same router may be mounted separately for a minimal TETRA CHANNEL API,
  * but the two upstream APIs have overlapping paths and different user shapes.
- * No real credentials, persistence, secure authentication, or Ribbon implementation.
+ * Accounts and sessions live in memory. OIDC is available through options.oidc.
  * References: https://tetr.io/about/api/ and
  * https://github.com/lemoncove/tetrio-bot-docs/blob/master/users-me_API_endpoint.md
  */
@@ -182,6 +184,19 @@ export function createApi(options: ApiOptions) {
       c.res = new Response(new Uint8Array(packr.pack(body)), { status: c.res.status, headers })
     }
   })
+  if (options.oidc) {
+    registerOidcRoutes(
+      app,
+      options.oidc,
+      async (request, form) => {
+        if (!form) return readBody(request)
+        const bytes = await readBoundedBytes(request)
+        const fields = new URLSearchParams(new TextDecoder().decode(bytes))
+        return { email: fields.get('email') }
+      },
+      users,
+    )
+  }
   const byName = (name: string) =>
     users.find((u) => u.username.toLowerCase() === name.toLowerCase() || u.id === name)
   const publicUser = (u: MockUser) => ({
