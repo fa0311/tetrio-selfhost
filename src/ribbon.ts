@@ -466,8 +466,9 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     }
     const packet = encodeRibbonCommand(command, data, ++c.sent)
     try {
+      // Bun queues a nonempty packet on -1 and drops it on 0.
       const result = c.socket.send(packet)
-      return typeof result !== 'number' || result > 0
+      return result !== 0
     } catch {
       // A delivery failure belongs to the recipient, not the command sender.
       try {
@@ -1318,7 +1319,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
             try {
               // `body` is the opaque ext10 value, not a Ribbon command.
               const sent = c.socket.send(concat(header(43, ++c.sent), new Uint8Array([62]), body))
-              if (typeof sent === 'number' && sent <= 0) return false
+              if (sent === 0) return false
               return true
             } catch {
               safeClose(c, 1011, 'Replay delivery failed')
@@ -2198,7 +2199,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
               }
               try {
                 const sent = member.socket.send(concat(header(43, ++member.sent), rawPayload!))
-                if (typeof sent === 'number' && sent <= 0) ffa.early.get(member)?.delete(c)
+                if (sent === 0) ffa.early.get(member)?.delete(c)
               } catch {
                 ffa.early.get(member)?.delete(c)
                 safeClose(member, 1011, 'Replay delivery failed')
@@ -2284,7 +2285,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           }
           try {
             const sent = member.socket.send(concat(header(43, ++member.sent), rawPayload!))
-            if (typeof sent === 'number' && sent <= 0) match?.early.get(member)?.delete(c)
+            if (sent === 0) match?.early.get(member)?.delete(c)
           } catch {
             match?.early.get(member)?.delete(c)
             safeClose(member, 1011, 'Replay delivery failed')

@@ -180,22 +180,26 @@ describe('experimental early scope', () => {
     }
   })
 
-  test('reported dropped or backpressured replay disqualifies only that recipient and target', () => {
+  test('only a dropped replay disqualifies that recipient and target', () => {
     for (const status of [0, -1]) {
       const { a, b } = setup()
       const originalSend = b.socket.send
-      b.socket.send = () => status
+      b.socket.send = (packet) => {
+        if (status === -1) originalSend(packet)
+        return status
+      }
       a.send(62, { frame: 1 })
       b.socket.send = originalSend
       const count = b.messages.length
       b.send(68, 1)
-      expect(b.messages.length).toBe(count)
+      expect(b.messages.length).toBe(count + (status === -1 ? 1 : 0))
+      if (status === -1) expect(b.commands().at(-1)?.command).toBe(65)
       a.send(68, 2)
       expect(a.commands().at(-1)?.data).toEqual({ gameid: 2, data: 'early' })
     }
   })
 
-  test('failed ready delivery disqualifies its recipient', () => {
+  test('only a dropped ready message disqualifies its recipient', () => {
     for (const status of [0, -1]) {
       const server = createRibbonServer({ experimentalGameSetup: true })
       const a = client(server, '000000000000000000000001')
@@ -204,12 +208,17 @@ describe('experimental early scope', () => {
       const room = (a.commands().find((p) => p.command === 128)!.data as any).room.id
       b.send(129, room)
       const originalSend = b.socket.send
-      b.socket.send = (packet) => (packet[4] === 51 ? status : originalSend(packet))
+      b.socket.send = (packet) => {
+        if (packet[4] !== 51) return originalSend(packet)
+        if (status === -1) originalSend(packet)
+        return status
+      }
       a.send(132, null)
       b.socket.send = originalSend
       const count = b.messages.length
       b.send(68, 1)
-      expect(b.messages.length).toBe(count)
+      expect(b.messages.length).toBe(count + (status === -1 ? 1 : 0))
+      if (status === -1) expect(b.commands().at(-1)?.command).toBe(65)
       a.send(68, 2)
       expect(a.commands().at(-1)?.data).toEqual({ gameid: 2, data: 'early' })
     }

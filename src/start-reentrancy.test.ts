@@ -370,24 +370,27 @@ describe('start reentrancy (synchronous mock adapters)', () => {
   })
 
   test.each([0, -1])(
-    'repeated 51 send failure (status %i) clears only that recipient',
+    'ready send status %i preserves queued delivery and isolates drops',
     (status) => {
       const server = createRibbonServer({ experimentalGameSetup: true })
       const { host, guest, room } = startRoom(server)
       const flaky = client(server, THIRD)
       flaky.send(129, room)
       const originalSend = flaky.socket.send
-      flaky.socket.send = (packet) => (rawCmd(packet) === 51 ? status : originalSend(packet))
+      flaky.socket.send = (packet) => {
+        if (rawCmd(packet) !== 51) return originalSend(packet)
+        if (status === -1) originalSend(packet)
+        return status
+      }
       host.send(132, null)
       flaky.socket.send = originalSend
       // Healthy members still complete the start.
       expect(guest.count(51)).toBe(1)
       expect(guest.count(52)).toBe(1)
-      // The failed recipient lost its own early eligibility (repeated failures
-      // stay cleared) while the healthy member keeps theirs.
+      // A recipient that queued the ready packet can still request its early snapshot.
       const flakyBefore = flaky.messages.length
       flaky.send(68, 1)
-      expect(flaky.messages.length).toBe(flakyBefore)
+      expect(flaky.messages.length).toBe(flakyBefore + (status === -1 ? 1 : 0))
       const guestBefore = guest.messages.length
       guest.send(68, 3)
       expect(guest.messages.length).toBe(guestBefore + 1)
