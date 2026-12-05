@@ -113,8 +113,9 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const oidc = readOidcOptions(process.env)
   const database = openDatabase(resolve(dir, 'selfhost.sqlite'))
+  let server: ReturnType<typeof startServer>
   try {
-    startServer(undefined, port, true, {
+    server = startServer(undefined, port, true, {
       hostname: process.env.TETRIO_SELFHOST_HOST,
       oidc: oidc && { ...oidc, store: database.oidc },
       localOrigin: origin,
@@ -130,6 +131,16 @@ export async function main(argv = process.argv.slice(2)) {
     database.close()
     throw error
   }
+  // As PID 1 in a container the process gets no default signal action, so
+  // without a handler `docker stop` waits out its timeout and kills it.
+  const shutdown = () => {
+    void server.stop(true).finally(() => {
+      database.close()
+      process.exit(0)
+    })
+  }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
   console.log(`Local experimental server: ${origin}`)
   if (allowedOrigins.length > 0)
     console.warn(`Trusted extra browser origins: ${allowedOrigins.join(', ')}`)
