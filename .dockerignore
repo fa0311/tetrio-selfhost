@@ -1,0 +1,9 @@
+.git
+**/node_modules
+.npm-cache
+.bun-cache
+.tetrio-selfhost
+**/.env
+**/.env.*
+dist
+coverage

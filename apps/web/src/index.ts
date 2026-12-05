@@ -106,6 +106,7 @@ export async function main(argv = process.argv.slice(2)) {
     return
   }
   startServer(undefined, port, true, {
+    hostname: process.env.TETRIO_SELFHOST_HOST,
     oidc: readOidcOptions(process.env),
     localOrigin: origin,
     experimentalBotBoard: new URL(origin).hostname === '127.0.0.1',
@@ -123,6 +124,7 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 export interface ServerOptions {
+  hostname?: string
   oidc?: OidcOptions
   /**
    * Back-compat no-op. Custom 1v1 garbage is self-reported (cheat-able)
@@ -233,7 +235,7 @@ export function isSameOriginWebSocketRequest(
   return origin.host === target.host
 }
 
-/** Start a loopback-only server. Pass port 0 to select an available port in tests. */
+/** Start a server bound to loopback by default. Pass port 0 to select an available port in tests. */
 export function startServer(
   client: DownloadedClient | undefined,
   port = 3000,
@@ -335,7 +337,7 @@ export function startServer(
   })
 
   return Bun.serve<RibbonSocketData>({
-    hostname: '127.0.0.1',
+    hostname: options.hostname ?? '127.0.0.1',
     port,
     fetch(req, server) {
       let pathname = ''
