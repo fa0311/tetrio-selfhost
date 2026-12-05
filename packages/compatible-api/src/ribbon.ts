@@ -507,6 +507,25 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       return false
     }
   }
+  /**
+   * Relay a sender's raw replay frame to the other members as they stood
+   * when the relay began. Returns false once `current` stops holding, which
+   * a recipient's socket callback can cause mid-relay.
+   */
+  function relayReplay(
+    room: Room,
+    sender: Connection,
+    payload: Uint8Array,
+    current: () => boolean,
+    undelivered?: (member: Connection) => void,
+  ): boolean {
+    for (const member of [...room.members]) {
+      if (!current()) return false
+      if (member === sender || !room.members.has(member)) continue
+      if (!sendReplay(member, payload)) undelivered?.(member)
+    }
+    return current()
+  }
   function rememberQpReplay(
     qp: NonNullable<NonNullable<Room['match']>['quickPlay']>,
     member: Connection,
@@ -994,6 +1013,33 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       }
     }
   }
+  /**
+   * End the room's match, leaving `grace` as the only post-result frames
+   * still accepted. The retired state is written before the Quick Play rival
+   * stream is cancelled, so a start that re-enters during the cancel is not
+   * overwritten by this retire.
+   */
+  function retireMatch(room: Room, grace?: Room['postResult']) {
+    const retiring = room.match
+    const generation = room.generation
+    room.playing = false
+    room.match = undefined
+    room.forfeitGrace = undefined
+    room.postResult = grace
+    cancelQpRivalFor(room, retiring, generation)
+  }
+  /** Revoke the frames a departing or spectating player could still send. */
+  function dropGrace(room: Room, c: Connection) {
+    room.postResult?.delete(c)
+    if (room.postResult?.size === 0) room.postResult = undefined
+    room.forfeitGrace?.delete(c)
+    if (room.forfeitGrace?.size === 0) room.forfeitGrace = undefined
+  }
+  /** A player who is out neither gives nor receives further early markers. */
+  function dropEarlyPairs(match: NonNullable<Room['match']>, c: Connection) {
+    match.early.get(c)?.clear()
+    for (const eligible of match.early.values()) eligible.delete(c)
+  }
   function update(room: Room) {
     // Ordinary lobby fan-out, guarded by the match identity plus the
     // separate update revision (see guardedUpdate). Pure membership changes
@@ -1013,10 +1059,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       !room.match?.active.has(c)
     )
       return false
-    room.playing = false
-    room.match = undefined
-    room.postResult = undefined
-    room.forfeitGrace = undefined
+    retireMatch(room)
     return true
   }
   function leave(c: Connection) {
@@ -1035,10 +1078,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     room.match?.quickPlay?.viewers.delete(c)
     room.match?.quickPlay?.history.delete(c)
     room.match?.active.delete(c)
-    room.postResult?.delete(c)
-    if (room.postResult && room.postResult.size === 0) room.postResult = undefined
-    room.forfeitGrace?.delete(c)
-    if (room.forfeitGrace && room.forfeitGrace.size === 0) room.forfeitGrace = undefined
+    dropGrace(room, c)
     // QP is a single room-wide session: retire when no real participant
     // stays active (the virtual rival alone does not hold the session).
     // retire it so a later START (restart) is allowed. No winner/result.
@@ -1048,13 +1088,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     // 138 fanout via guardedUpdate.
     const qpRetired = qpShouldRetire(room)
     if (qpRetired) {
-      const retiring = room.match
-      const retiringGeneration = room.generation
-      // Write the retired state before cancelling: a synchronous reentrant
-      // start during cancel must not be overwritten by this retire.
-      room.playing = false
-      room.match = undefined
-      cancelQpRivalFor(room, retiring, retiringGeneration)
+      retireMatch(room)
     }
     if (!room.members.size) rooms.delete(room.id)
     else {
@@ -1572,9 +1606,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           if (!startedMatch.active.has(member) || !room.members.has(member)) break
           if (send(member, 63, { player })) continue
           if (!current()) return
-          room.playing = false
-          room.match = undefined
-          cancelQpRivalFor(room, startedMatch, startedGeneration)
+          retireMatch(room)
           break
         }
       }
@@ -1737,19 +1769,10 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       const aborted = data === 'spectator' && abortUnreportedDeparture(room, c)
       // Switching back cannot rejoin a match that was already in progress.
       if (data === 'spectator') room.match?.active.delete(c)
-      room.postResult?.delete(c)
-      if (room.postResult && room.postResult.size === 0) room.postResult = undefined
-      room.forfeitGrace?.delete(c)
-      if (room.forfeitGrace && room.forfeitGrace.size === 0) room.forfeitGrace = undefined
+      dropGrace(room, c)
       const qpRetired = qpShouldRetire(room)
       if (qpRetired) {
-        const retiring = room.match
-        const retiringGeneration = room.generation
-        // Write the retired state before cancelling: a synchronous reentrant
-        // start during cancel must not be overwritten by this retire.
-        room.playing = false
-        room.match = undefined
-        cancelQpRivalFor(room, retiring, retiringGeneration)
+        retireMatch(room)
       }
       if (aborted) {
         const current = matchGuard(room, undefined, false)
@@ -1795,15 +1818,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (!options.experimentalGameSetup) return fail(c, cmd, 'Unsupported command')
         if (!room.playing || !room.match || !room.match.active.has(c))
           return fail(c, cmd, 'Not an active match player')
-        const retiring = room.match
-        const retiringGeneration = room.generation
-        // Write the retired state before cancelling: a synchronous reentrant
-        // start during cancel must not be overwritten by this retire.
-        room.playing = false
-        room.match = undefined
-        room.postResult = undefined
-        room.forfeitGrace = undefined
-        cancelQpRivalFor(room, retiring, retiringGeneration)
+        retireMatch(room)
         const current = matchGuard(room, undefined, false)
         if (!guardedBroadcast(room, 131, { room: room.id, by: c.user.id }, current)) return
         if (!guardedBroadcast(room, 56, null, current)) return
@@ -2033,20 +2048,18 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         const survivorGameid = survivor ? match.gameids.get(survivor) : undefined
         // Mark the forfeiter inactive before relaying the synthetic event.
         match.active.delete(c)
-        match.early.get(c)?.clear()
-        for (const eligible of match.early.values()) eligible.delete(c)
+        dropEarlyPairs(match, c)
         // Transition before fan-out so synchronous socket adapters cannot
         // re-enter a half-retired match and trigger a second forfeit event.
-        room.playing = false
-        room.match = undefined
-        room.forfeitGrace = undefined
-        room.postResult =
+        retireMatch(
+          room,
           survivor !== undefined && survivorGameid !== undefined && forfeiterGameid !== undefined
             ? new Map([
                 [survivor, { gameid: survivorGameid, reason: 'winner' }],
                 [c, { gameid: forfeiterGameid, reason: 'forfeit' }],
               ])
-            : undefined
+            : undefined,
+        )
         const current = matchGuard(room, undefined, false)
         if (
           !guardedBroadcast(
@@ -2134,19 +2147,17 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           // synthetic 67). Expected fan-out ordering is 67 -> 57 -> 138.
           match.active.delete(c)
           if (!match.eliminated.includes(c)) match.eliminated.push(c)
-          match.early.get(c)?.clear()
-          for (const eligible of match.early.values()) eligible.delete(c)
+          dropEarlyPairs(match, c)
           const forfeiterGameid = match.gameids.get(c)
-          room.playing = false
-          room.match = undefined
-          room.forfeitGrace = undefined
-          room.postResult =
+          retireMatch(
+            room,
             forfeiterGameid !== undefined
               ? new Map([
                   [finalWinner, { gameid: finalWinnerGameid, reason: 'winner' }],
                   [c, { gameid: forfeiterGameid, reason: 'forfeit' }],
                 ])
-              : new Map([[finalWinner, { gameid: finalWinnerGameid, reason: 'winner' }]])
+              : new Map([[finalWinner, { gameid: finalWinnerGameid, reason: 'winner' }]]),
+          )
           const current = matchGuard(room, undefined, false)
           if (
             !guardedBroadcast(
@@ -2166,10 +2177,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         }
         if (activeAfter.length === 1) {
           if (!ffaGuardBefore()) return
-          room.playing = false
-          room.match = undefined
-          room.postResult = undefined
-          room.forfeitGrace = undefined
+          retireMatch(room)
           const current = matchGuard(room, undefined, false)
           if (!guardedBroadcast(room, 56, null, current)) return
           guardedUpdate(room, current)
@@ -2180,8 +2188,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         // playing, and continue the match with no 57 and no lobby update.
         match.active.delete(c)
         if (!match.eliminated.includes(c)) match.eliminated.push(c)
-        match.early.get(c)?.clear()
-        for (const eligible of match.early.values()) eligible.delete(c)
+        dropEarlyPairs(match, c)
         if (!room.forfeitGrace) room.forfeitGrace = new Map()
         room.forfeitGrace.set(c, { gameid })
         guardedBroadcast(
@@ -2198,21 +2205,12 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       // Fallback retirement: no winner or match result.
       match.active.delete(c)
       match.quickPlay?.history.delete(c)
-      match.early.get(c)?.clear()
-      for (const eligible of match.early.values()) eligible.delete(c)
+      dropEarlyPairs(match, c)
       // Retire QP before delivery, so a callback cannot replace a session that
       // this old command then accidentally tears down.
       const retireQp = qpShouldRetire(room)
       if (retireQp) {
-        const retiring = room.match
-        const retiringGeneration = room.generation
-        // Write the retired state before cancelling: a synchronous reentrant
-        // start during cancel must not be overwritten by this retire.
-        room.playing = false
-        room.match = undefined
-        room.postResult = undefined
-        room.forfeitGrace = undefined
-        cancelQpRivalFor(room, retiring, retiringGeneration)
+        retireMatch(room)
       }
       const current = matchGuard(room, retireQp ? undefined : match, !retireQp)
       if (
@@ -2257,20 +2255,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
               room.postResult?.delete(c)
               if (room.postResult?.size === 0) room.postResult = undefined
               const current = matchGuard(room, undefined, false)
-              const recipients = [...room.members] // Snapshot before synchronous socket callbacks.
-              for (const member of recipients) {
-                if (!current()) return
-                if (member === c || !room.members.has(member)) continue
-                if (member.sent >= MAX_ID) {
-                  safeClose(member, 1008, 'Message sequence exhausted')
-                  continue
-                }
-                try {
-                  member.socket.send(concat(header(43, ++member.sent), rawPayload))
-                } catch {
-                  safeClose(member, 1011, 'Replay delivery failed')
-                }
-              }
+              relayReplay(room, c, rawPayload!, current)
               return
             }
           }
@@ -2296,20 +2281,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
             room.forfeitGrace?.delete(c)
             if (room.forfeitGrace && room.forfeitGrace.size === 0) room.forfeitGrace = undefined
             const current = matchGuard(room, room.match, true)
-            const recipients = [...room.members] // Snapshot before synchronous socket callbacks.
-            for (const member of recipients) {
-              if (!current()) return
-              if (member === c || !room.members.has(member)) continue
-              if (member.sent >= MAX_ID) {
-                safeClose(member, 1008, 'Message sequence exhausted')
-                continue
-              }
-              try {
-                member.socket.send(concat(header(43, ++member.sent), rawPayload!))
-              } catch {
-                safeClose(member, 1011, 'Replay delivery failed')
-              }
-            }
+            relayReplay(room, c, rawPayload!, current)
             return
           }
           if (!room.match.active.has(c)) return fail(c, cmd, 'Not an active match player')
@@ -2439,40 +2411,20 @@ export function createRibbonServer(options: RibbonOptions = {}) {
               // Full state transition before any socket send.
               ffa.active.delete(c)
               if (!ffa.eliminated.includes(c)) ffa.eliminated.push(c)
-              ffa.early.get(c)?.clear()
-              for (const eligible of ffa.early.values()) eligible.delete(c)
-              const peers = [...room.members].filter((m) => m !== c)
-              room.playing = false
-              room.match = undefined
-              room.forfeitGrace = undefined
-              room.postResult = new Map([
-                [finalWinner, { gameid: finalWinnerGameid, reason: 'winner' }],
-              ])
+              dropEarlyPairs(ffa, c)
+              retireMatch(
+                room,
+                new Map([[finalWinner, { gameid: finalWinnerGameid, reason: 'winner' }]]),
+              )
               const current = matchGuard(room, undefined, false)
-              for (const member of peers) {
-                if (!current()) return
-                if (!room.members.has(member)) continue
-                if (member.sent >= MAX_ID) {
-                  safeClose(member, 1008, 'Message sequence exhausted')
-                  continue
-                }
-                try {
-                  member.socket.send(concat(header(43, ++member.sent), rawPayload!))
-                } catch {
-                  safeClose(member, 1011, 'Replay delivery failed')
-                }
-              }
-              if (!current()) return
+              if (!relayReplay(room, c, rawPayload!, current)) return
               if (!guardedBroadcast(room, 57, finalResult, current)) return
               guardedUpdate(room, current)
               return
             }
             if (activeAfter.length === 1) {
               if (!ffaGuardBefore()) return
-              room.playing = false
-              room.match = undefined
-              room.postResult = undefined
-              room.forfeitGrace = undefined
+              retireMatch(room)
               const current = matchGuard(room, undefined, false)
               if (!guardedBroadcast(room, 56, null, current)) return
               guardedUpdate(room, current)
@@ -2481,26 +2433,9 @@ export function createRibbonServer(options: RibbonOptions = {}) {
             // Non-final (or invalid ranking): elimination before relay, no 57.
             ffa.active.delete(c)
             if (!ffa.eliminated.includes(c)) ffa.eliminated.push(c)
-            ffa.early.get(c)?.clear()
-            for (const eligible of ffa.early.values()) eligible.delete(c)
+            dropEarlyPairs(ffa, c)
             const current = matchGuard(room, ffa, true)
-            const recipients = [...room.members] // Snapshot before synchronous socket callbacks.
-            for (const member of recipients) {
-              if (!current()) return
-              if (member === c || !room.members.has(member)) continue
-              if (member.sent >= MAX_ID) {
-                ffa.early.get(member)?.delete(c)
-                safeClose(member, 1008, 'Message sequence exhausted')
-                continue
-              }
-              try {
-                const sent = member.socket.send(concat(header(43, ++member.sent), rawPayload!))
-                if (sent === 0) ffa.early.get(member)?.delete(c)
-              } catch {
-                ffa.early.get(member)?.delete(c)
-                safeClose(member, 1011, 'Replay delivery failed')
-              }
-            }
+            relayReplay(room, c, rawPayload!, current, (member) => ffa.early.get(member)?.delete(c))
             return
           }
         }
@@ -2519,8 +2454,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (room.system === 'qp' && terminalReason != null) {
           match!.active.delete(c)
           match!.quickPlay?.history.delete(c)
-          match!.early.delete(c)
-          for (const eligible of match!.early.values()) eligible.delete(c)
+          dropEarlyPairs(match!, c)
           retired = qpShouldRetire(room)
         } else if (match?.gameids.size === 2 && match.active.size === 2 && selfReportedLoss) {
           const players = [...match.gameids.keys()]
@@ -2549,16 +2483,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           }
         }
         if (retired) {
-          const retiring = room.match
-          const retiringGeneration = room.generation
-          // Write the retired state before cancelling: a synchronous
-          // reentrant start during cancel must not be overwritten by this
-          // retire. The guard below observes the retired identity.
-          room.playing = false
-          room.match = undefined
-          room.forfeitGrace = undefined
-          if (!result) room.postResult = undefined
-          cancelQpRivalFor(room, retiring, retiringGeneration)
+          // The guard below observes the retired identity.
+          retireMatch(room, result ? room.postResult : undefined)
         }
         if (match?.quickPlay && terminalReason === undefined && cmd !== 67)
           rememberQpReplay(match.quickPlay, c, rawPayload!)
