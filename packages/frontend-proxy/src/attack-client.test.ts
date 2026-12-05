@@ -19,15 +19,15 @@ const FIXTURE =
   '}'
 
 const GUARDS = [
-  'location.hostname==="127.0.0.1"',
+  'location.hostname!=="tetr.io"',
   'e.iom.IsLocal()',
   '!e.c.IsServer()',
   'e.iom.replay._rollingTarget,w=r._ws',
   'readyState===1',
   'new URL(',
-  'hostname==="127.0.0.1"',
-  'location.port',
-  'protocol==="ws:"',
+  'host===location.host',
+  'location.protocol',
+  'protocol===(location.protocol==="https:"?"wss:":"ws:")',
   '/ribbon/',
   'send("game.score"',
   '"dsh-attack-v1"',
@@ -59,14 +59,14 @@ describe('patchSelfReportedAttackTap', () => {
     expect(second.code).toBe(first.code)
   })
 
-  test('sends through the Ribbon wrapper, never the raw WebSocket', () => {
+  test('sends through the Ribbon wrapper on the HTTPS page host', () => {
     const source = FIXTURE.replace('else _(n,s)}}}', 'else _(n,s)}}return l}')
     const patched = patchSelfReportedAttackTap(source)
     expect(patched.applied).toBe(true)
     const sent: unknown[][] = []
     const socket = {
       _ws: {
-        url: 'ws://127.0.0.1:43893/ribbon/local',
+        url: 'wss://play.example.com/ribbon/local',
         readyState: 1,
         send: () => {
           throw new Error('raw socket used')
@@ -74,7 +74,7 @@ describe('patchSelfReportedAttackTap', () => {
       },
       send: (...args: unknown[]) => sent.push(args),
     }
-    const location = { hostname: '127.0.0.1', port: '43893' }
+    const location = new URL('https://play.example.com')
     const game = {
       gsm: {
         setoptions: { hasgarbage: true },
@@ -94,7 +94,7 @@ describe('patchSelfReportedAttackTap', () => {
     )
     build(game)(4)
     expect(sent).toEqual([['game.score', ['dsh-attack-v1', 2, 4, 1, 0, 4, 36, 100]]])
-    socket._ws.url = 'ws://example.invalid/ribbon/local'
+    socket._ws.url = 'wss://example.invalid/ribbon/local'
     build(game)(4)
     expect(sent).toHaveLength(1)
   })

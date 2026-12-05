@@ -21,15 +21,15 @@ const FIXTURE =
   'return p}'
 
 const GUARDS = [
-  'location.hostname==="127.0.0.1"',
+  'location.hostname!=="tetr.io"',
   'e.iom.IsLocal()',
   '!e.c.IsServer()',
   'e.iom.replay._rollingTarget',
   'readyState===1',
   'new URL(',
-  'hostname==="127.0.0.1"',
-  'location.port',
-  'protocol==="ws:"',
+  'host===location.host',
+  'location.protocol',
+  'protocol===(location.protocol==="https:"?"wss:":"ws:")',
   '/ribbon/',
   'send("game.score"',
   '"dsh-stats-v1"',
@@ -72,7 +72,7 @@ describe('patchSelfReportedStatsTap', () => {
       },
       send: (...args: unknown[]) => sent.push(args),
     }
-    const location = { hostname: '127.0.0.1', port: '43893' }
+    const location = new URL('http://127.0.0.1:43893')
     const game = {
       esm: {
         frame: 3600,
@@ -82,8 +82,9 @@ describe('patchSelfReportedStatsTap', () => {
       },
       gsm: {
         subframe: 0,
-        setoptions: { noreplay: false, fulloffset: 0, fullinterval: 300 },
+        setoptions: { noreplay: false, fulloffset: 0, fullinterval: 300, zenith: false },
         stats: {
+          zenith: { altitude: 23.4 },
           piecesplaced: 60,
           kills: 1,
           garbage: { attack: 25, cleared: 5, sent: 30, received: 11 },
@@ -101,10 +102,7 @@ describe('patchSelfReportedStatsTap', () => {
       c: { IsServer: () => false },
       siom: { Snapshot: () => ({}) },
     }
-    const build = new Function('location', 'URL', `${patched.code};return z`)(
-      location,
-      URL,
-    )
+    const build = new Function('location', 'URL', `${patched.code};return z`)(location, URL)
     build(game)()
     // apm=25/(3600/3600)=25, pps=60/(3600/60)=1,
     // vsscore=(25+5)/60*(60/60)*100=50.
@@ -113,11 +111,16 @@ describe('patchSelfReportedStatsTap', () => {
     game.esm.frame = 3601
     build(game)()
     expect(sent).toHaveLength(1)
+    game.gsm.setoptions.zenith = true
+    game.esm.frame = 3660
+    build(game)()
+    expect(sent.at(-1)).toEqual(['game.score', ['dsh-zenith-altitude-v1', 2, 23.4]])
+    expect(sent).toHaveLength(2)
     // Foreign origins stay silent.
     socket._ws.url = 'ws://example.invalid/ribbon/local'
     game.esm.frame = 3900
     build(game)()
-    expect(sent).toHaveLength(1)
+    expect(sent).toHaveLength(2)
   })
 
   test('rejects duplicates, absences, and unparsable input unchanged', () => {

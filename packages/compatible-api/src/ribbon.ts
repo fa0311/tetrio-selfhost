@@ -22,6 +22,11 @@ import { detectReplayEndReason } from './replay-end'
 import { buildMockGameEnd, buildMockMultiGameEnd, type MockGameEnd } from './result'
 
 /** Experimental, in-memory Ribbon subset; room and game payloads are mock shapes. */
+type QuickPlayPlayer = Omit<
+  ReturnType<typeof buildMockMatch>['ready']['players'][number],
+  'options'
+> & { options: ReturnType<typeof buildRivalTowerOptions> }
+
 export interface RibbonUser {
   id: string
   username: string
@@ -161,14 +166,13 @@ interface Room {
     eliminated: Connection[]
     /** Each pair remains eligible only until its first scope or scope stop. */
     early: Map<Connection, Set<Connection>>
-    /**
-     * Opt-in self-reported attack state, present only when the 1v1 garbage
-     * experiment is eligible (both flags, non-system room, exactly 2
-     * original players). Match-scoped: it vanishes with `match` on
-     * abort/leave/rematch, so no cross-match leaks. Intentional limits: no
-     * authoritative validation, cheat-able client self-report, silent
-     * rejects, per-target unique ids, <=20 reports per 1s per source.
-     */
+    quickPlay?: {
+      players: Map<Connection, QuickPlayPlayer>
+      viewers: Set<Connection>
+      history: Map<Connection, { bytes: number; packets: Uint8Array[] }>
+      altitude: Map<Connection, number>
+    }
+    /** Match-scoped self-reported garbage for custom 1v1 and shared Quick Play. */
     attack?: {
       /** Next outgoing ige id per recipient, shared by target + garbage. */
       nextIgeId: Map<Connection, number>
@@ -335,6 +339,7 @@ const concat = (...parts: Uint8Array[]) => {
 const u32 = (n: number) => new Uint8Array([n >>> 24, n >>> 16, n >>> 8, n])
 const number32 = (a: Uint8Array, i: number) =>
   new DataView(a.buffer, a.byteOffset, a.byteLength).getUint32(i)
+const MAX_QP_REPLAY_HISTORY_BYTES = 1024 * 1024
 const header = (code: number, id?: number) =>
   id === undefined ? new Uint8Array([code]) : new Uint8Array([code | 0x80, id >>> 16, id >>> 8, id])
 
@@ -488,6 +493,39 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       return false
     }
   }
+  function sendReplay(member: Connection, payload: Uint8Array): boolean {
+    if (member.sent >= MAX_ID) {
+      safeClose(member, 1008, 'Message sequence exhausted')
+      return false
+    }
+    try {
+      return member.socket.send(concat(header(43, ++member.sent), payload)) !== 0
+    } catch {
+      safeClose(member, 1011, 'Replay delivery failed')
+      return false
+    }
+  }
+  function rememberQpReplay(
+    qp: NonNullable<NonNullable<Room['match']>['quickPlay']>,
+    member: Connection,
+    payload: Uint8Array,
+  ) {
+    let history = qp.history.get(member)
+    if (!history) {
+      history = { bytes: 0, packets: [] }
+      qp.history.set(member, history)
+    }
+    // Late spectators need the complete prefix. Stop retaining it if the
+    // per-player limit is exceeded; connected viewers keep their live stream.
+    if (history.bytes > MAX_QP_REPLAY_HISTORY_BYTES) return
+    history.bytes += payload.byteLength
+    if (history.bytes > MAX_QP_REPLAY_HISTORY_BYTES || history.packets.length >= 4096) {
+      history.bytes = MAX_QP_REPLAY_HISTORY_BYTES + 1
+      history.packets = []
+      return
+    }
+    history.packets.push(Uint8Array.from(payload))
+  }
   function broadcast(room: Room, command: number, data: unknown, except?: Connection) {
     for (const member of room.members) if (member !== except) send(member, command, data)
   }
@@ -541,23 +579,29 @@ export function createRibbonServer(options: RibbonOptions = {}) {
   // would trigger the client scoreboard handler), per-target unique ids.
   // The CLI flag is accepted for back-compat; with game setup on, 1v1 custom
   // rooms route self-reported garbage without it.
-  function attackEligible(room: Room): boolean {
+  function makeAttackState(): NonNullable<NonNullable<Room['match']>['attack']> {
+    return {
+      nextIgeId: new Map(),
+      targetAssigned: new Set(),
+      targetReady: new Set(),
+      lastIid: new Map(),
+      window: new Map(),
+    }
+  }
+  function attackOpponents(room: Room, sender: Connection): [Connection, number][] {
     const match = room.match
-    return (
-      options.experimentalGameSetup === true &&
-      room.system !== 'qp' &&
-      room.playing &&
-      match?.attack !== undefined &&
-      match.gameids.size === 2 &&
-      match.active.size === 2
+    if (!options.experimentalGameSetup || !room.playing || !match?.attack) return []
+    if (!match.active.has(sender) || !room.members.has(sender)) return []
+    if (!match.quickPlay && (match.gameids.size !== 2 || match.active.size !== 2)) return []
+    return [...match.gameids].filter(
+      ([conn]) => conn !== sender && match.active.has(conn) && room.members.has(conn),
     )
   }
   function handleSelfReportedAttack(c: Connection, room: Room, data: unknown) {
     const match = room.match
     const attack = match?.attack
     // All rejects are silent: no ack, no fail, no authoritative claim.
-    if (!attackEligible(room) || !match || !attack) return
-    if (!room.playing) return
+    if (!match || !attack?.targetReady.has(c)) return
     let report: ReturnType<typeof parseSelfReportedAttack>
     try {
       report = parseSelfReportedAttack(data)
@@ -565,17 +609,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       return
     }
     if (!report) return
-    // Source is bound to the sender connection, never from the packet.
-    if (!match.gameids.has(c) || !match.active.has(c) || !room.members.has(c)) return
-    if (match.gameids.size !== 2 || match.active.size !== 2) return
-    const originals = [...match.gameids.keys()]
-    if (!originals.every((p) => match.active.has(p) && room.members.has(p))) return
-    if (!attack.targetReady.has(c)) return
-    const otherEntry = [...match.gameids.entries()].find(([conn]) => conn !== c)
-    if (!otherEntry) return
-    const [target, otherGameid] = otherEntry
-    if (report.targetGameId !== otherGameid) return
-    if (target === c || !match.active.has(target) || !room.members.has(target)) return
+    const target = attackOpponents(room, c).find(([, id]) => id === report.targetGameId)?.[0]
+    if (!target) return
     // Wait for both listeners to have started before routing to either player.
     if (!attack.targetReady.has(target)) return
     // Strictly increasing interaction id per sender; stale/duplicates rejected.
@@ -672,7 +707,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
   function maybeAssignAttackTarget(c: Connection, room: Room, rawPayload: Uint8Array | undefined) {
     const match = room.match
     const attack = match?.attack
-    if (!attackEligible(room) || !match || !attack) return
+    if (!match || !attack) return
     if (attack.targetAssigned.has(c)) return
     if (!match.gameids.has(c) || !match.active.has(c) || !room.members.has(c)) return
     if (!rawPayload || rawPayload.length < 1) return
@@ -684,14 +719,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     }
     // First structurally valid bound-id cmd62 replay after match started.
     if (gid === undefined || gid !== match.gameids.get(c)) return
-    if (match.gameids.size !== 2 || match.active.size !== 2) return
-    const originals = [...match.gameids.keys()]
-    if (!originals.every((p) => match.active.has(p) && room.members.has(p))) return
-    const otherEntry = [...match.gameids.entries()].find(([conn]) => conn !== c)
-    if (!otherEntry) return
-    const otherGameid = otherEntry[1]
-    // Only when exactly 2 are active, and only after the first replay so the
-    // receiver's game listener already exists (never at ready time).
+    const targets = attackOpponents(room, c).map(([, id]) => id)
+    if (!targets.length) return
     // Record assignment before send to handle synchronous reentrancy.
     attack.targetAssigned.add(c)
     const id = attack.nextIgeId.get(c) ?? 1
@@ -701,7 +730,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     }
     attack.nextIgeId.set(c, id + 1)
     const ok = send(c, 64, {
-      iges: [{ id, frame: 0, type: 'target', data: { targets: [otherGameid] } }],
+      iges: [{ id, frame: 0, type: 'target', data: { targets } }],
     })
     if (!ok) {
       // On send failure the target never arrived, so do not attempt attacks
@@ -827,11 +856,24 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       // Human members first (their bound gameids); the client resolves each
       // row's identity/mods from its attached game and drops unknown ids.
       for (const [conn, gameid] of room.match.gameids) {
-        if (conn === room.qpBot || !room.members.has(conn)) continue
-        rows.push(buildScoreboardRow(conn.user!.id, conn.user!.username, gameid, 0, 1))
+        if (conn === room.qpBot || !room.match.active.has(conn) || !room.members.has(conn)) continue
+        const altitude = room.match.quickPlay?.altitude.get(conn) ?? 0
+        rows.push(
+          buildScoreboardRow(
+            conn.user!.id,
+            conn.user!.username,
+            gameid,
+            altitude,
+            rivalRankAt(altitude),
+          ),
+        )
       }
       const botGameid = room.qpBot !== undefined ? room.match.gameids.get(room.qpBot) : undefined
-      if (room.qpBot !== undefined && botGameid !== undefined) {
+      if (
+        room.qpBot !== undefined &&
+        botGameid !== undefined &&
+        room.match.active.has(room.qpBot)
+      ) {
         rows.push(
           buildScoreboardRow(
             RIVAL_BOT_USERID,
@@ -934,11 +976,14 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     c.bracket = undefined
     if (!room) return
     const aborted = abortUnreportedDeparture(room, c)
+    const departedMatch = room.match
     const departedGameId =
       options.sharedQuickPlay && room.system === 'qp' && room.match?.active.has(c)
         ? room.match.gameids.get(c)
         : undefined
     room.members.delete(c)
+    room.match?.quickPlay?.viewers.delete(c)
+    room.match?.quickPlay?.history.delete(c)
     room.match?.active.delete(c)
     room.postResult?.delete(c)
     if (room.postResult && room.postResult.size === 0) room.postResult = undefined
@@ -967,9 +1012,9 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       if (aborted) {
         const current = matchGuard(room, undefined, false)
         if (guardedBroadcast(room, 56, null, current)) guardedUpdate(room, current)
-      } else if (departedGameId !== undefined && room.match) {
-        const match = room.match
-        const current = matchGuard(room, match, true)
+      } else if (departedGameId !== undefined && departedMatch?.quickPlay) {
+        const current = matchGuard(room, room.match, !qpRetired)
+        const viewers = [...departedMatch.quickPlay.viewers]
         if (
           guardedBroadcast(
             room,
@@ -979,10 +1024,12 @@ export function createRibbonServer(options: RibbonOptions = {}) {
               data: { gameoverreason: 'forfeit', fire: 0, killer: { gameid: 0, type: 'sizzle' } },
             },
             current,
-            [...match.gameids.keys()],
+            viewers,
           )
-        )
+        ) {
+          if (qpRetired) guardedBroadcast(room, 61, { sb: [] }, current, viewers)
           guardedUpdate(room, current)
+        }
       } else if (qpRetired) {
         const current = matchGuard(room, undefined, false)
         guardedUpdate(room, current)
@@ -1137,6 +1184,23 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     // reply. Sources are bound to the sender connection, never from packets.
     if (cmd === 58) {
       if (typeof room !== 'object' || !room) return
+      const match = room.match
+      if (
+        match?.quickPlay &&
+        match.active.has(c) &&
+        room.members.has(c) &&
+        Array.isArray(data) &&
+        data.length === 3 &&
+        data[0] === 'dsh-zenith-altitude-v1' &&
+        match.gameids.get(c) === data[1] &&
+        typeof data[2] === 'number' &&
+        Number.isFinite(data[2]) &&
+        data[2] >= 0 &&
+        data[2] <= 100000
+      ) {
+        match.quickPlay.altitude.set(c, data[2])
+        return
+      }
       handleSelfReportedAttack(c, room, data)
       handleSelfReportedStats(c, room, data)
       return
@@ -1148,23 +1212,49 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       return
     }
     if (!room) return fail(c, cmd, 'Not in a room')
-    // Initialize an empty, local-only Zenith spectator view. This mock has no
-    // tower simulation or live player scoreboard; the payload does not claim one.
-    // A sandboxed browser reached the Quick Play START screen with this shape.
     if (cmd === 53) {
-      if (options.experimentalGameSetup && room.system === 'qp') {
-        update(room)
-        send(c, 53, {
+      if (!options.experimentalGameSetup || room.system !== 'qp')
+        return fail(c, cmd, 'Unsupported command')
+      const match = room.match
+      const qp = match?.quickPlay
+      const current = matchGuard(room, match, room.playing)
+      update(room)
+      if (!current() || !room.members.has(c) || qp?.viewers.has(c)) return
+      if (
+        !send(c, 53, {
           players: [],
           match: { rb: { type: 'zenith' }, rrb: { type: 'zenith', scoreboard: [] } },
-        })
+        }) ||
+        !current() ||
+        !match ||
+        !qp
+      )
         return
+      const available = [...qp.players].filter(
+        ([member]) =>
+          match.active.has(member) &&
+          (qp.history.get(member)?.bytes ?? 0) <= MAX_QP_REPLAY_HISTORY_BYTES,
+      )
+      for (const [member, player] of available) {
+        if (!current() || !room.members.has(c)) return
+        if (!match.active.has(member) || !send(c, 63, { player })) continue
+        for (const payload of qp.history.get(member)?.packets ?? []) {
+          if (!current() || !room.members.has(c) || !match.active.has(member)) break
+          if (!sendReplay(c, payload)) break
+        }
       }
-      return fail(c, cmd, 'Unsupported command')
+      if (current() && room.members.has(c)) qp.viewers.add(c)
+      return
     }
-    // Clearing the selected spectator is sent by the native client during
-    // Quick Play entry. The mock has no spectator subscriptions to clear.
-    if (cmd === 70 && room.system === 'qp' && data === 0) return
+    // The replay stream already includes every attached board.
+    if (cmd === 70 && room.system === 'qp') {
+      if (
+        data === 0 ||
+        (Number.isInteger(data) && [...(room.match?.gameids.values() ?? [])].includes(data))
+      )
+        return
+      return fail(c, cmd, 'Invalid game ID')
+    }
     // Experimental, LOCAL Quick Play tower practice alongside a virtual
     // rival. Evidence: X-QP join + empty cmd53 spectator state, then START
     // sends cmd48 {mods:[],tutorial:boolean}. Presentation below (song
@@ -1371,6 +1461,17 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         gameids: new Map(participants.map((member, index) => [member, chosenGameId + index])),
         active: new Set(participants),
         eliminated: [],
+        ...(options.sharedQuickPlay
+          ? {
+              attack: humans.length > 1 ? makeAttackState() : undefined,
+              quickPlay: {
+                players: new Map(participants.map((member, index) => [member, players[index]!])),
+                viewers: new Set(room.members),
+                history: new Map(),
+                altitude: new Map(),
+              },
+            }
+          : {}),
         early: new Map(
           humans.map((member) => [
             member,
@@ -1408,15 +1509,25 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           break
         }
       }
+      if (startedMatch.quickPlay) {
+        for (const member of startedMatch.quickPlay.viewers) {
+          if (humans.includes(member)) continue
+          for (const player of players) {
+            if (!current() || !room.members.has(member)) break
+            send(member, 63, { player })
+          }
+        }
+      }
       if (room.match !== startedMatch || room.generation !== startedGeneration) return
       // Prerecorded rival: one full snapshot, then live replay frames at
       // recorded pacing, ending in the recording's natural topout. The
       // client renders these exactly like relayed opponent traffic.
+      const viewers = startedMatch.quickPlay?.viewers ?? new Set(humans)
       const canWatch = (member: Connection) =>
-        room.members.has(member) && (options.sharedQuickPlay || startedMatch.active.has(member))
+        room.members.has(member) && (startedMatch.quickPlay || startedMatch.active.has(member))
       const sendToHumans = (deliver: (member: Connection) => boolean) => {
         let delivered = false
-        for (const member of humans) {
+        for (const member of [...viewers]) {
           if (!current()) return false
           if (canWatch(member) && deliver(member)) delivered = true
         }
@@ -1425,25 +1536,26 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       const cancelRivalStream = scheduleRivalStream(
         rivalGameId,
         {
-          sendSnapshot: (data) => sendToHumans((member) => send(member, 65, data)),
-          sendLiveFrame: (body) =>
-            sendToHumans((member) => {
-              if (member.sent >= MAX_ID) {
-                safeClose(member, 1008, 'Message sequence exhausted')
-                return false
-              }
-              try {
-                return (
-                  member.socket.send(
-                    concat(header(43, ++member.sent), new Uint8Array([62]), body),
-                  ) !== 0
-                )
-              } catch {
-                safeClose(member, 1011, 'Replay delivery failed')
-                return false
-              }
-            }),
-          isLive: () => current() && humans.some(canWatch),
+          sendSnapshot: (data) => {
+            if (startedMatch.quickPlay)
+              rememberQpReplay(
+                startedMatch.quickPlay,
+                rival,
+                encodeRibbonCommand(65, data).subarray(1),
+              )
+            return sendToHumans((member) => send(member, 65, data))
+          },
+          sendLiveFrame: (body) => {
+            const payload = concat(new Uint8Array([62]), body)
+            if (startedMatch.quickPlay) {
+              if (detectReplayEndReason(body) != null) {
+                startedMatch.active.delete(rival)
+                startedMatch.quickPlay.history.delete(rival)
+              } else rememberQpReplay(startedMatch.quickPlay, rival, payload)
+            }
+            return sendToHumans((member) => sendReplay(member, payload))
+          },
+          isLive: () => current() && [...viewers].some(canWatch),
         },
         delayScale,
       )
@@ -1456,11 +1568,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         return
       }
       // Live tower scoreboard pushes (cmd 61 {sb}): the bundled panel only
-      // re-reads match.rrb via game.match.score, so push fresh rows on a
-      // bounded loop. Same lifetime as the replay stream. The rival climbs
-      // the resampled observed track; real players read 0 here (no
-      // authoritative live altitude server-side) while their own board and
-      // BGM use their real values.
+      // re-reads match.rrb via game.match.score. The rival follows the replay
+      // track and humans report altitude from their local board.
       const matchStartMs = Date.now()
       let scoreTimer: ReturnType<typeof setTimeout> | undefined
       // Latch for this generation's scoreboard loop. Set before clearing so
@@ -1509,7 +1618,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (
           room.match !== startedMatch ||
           room.generation !== startedGeneration ||
-          !humans.some(canWatch)
+          ![...viewers].some(canWatch)
         )
           return
         let scoreboard: ReturnType<typeof qpScoreboard>
@@ -1532,12 +1641,11 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (
           room.match !== startedMatch ||
           room.generation !== startedGeneration ||
-          !humans.some(canWatch)
+          ![...viewers].some(canWatch)
         )
           return
-        // Keep accelerated test configurations from spinning a zero-delay loop.
-        // The default delayScale of 1 retains the normal five-second cadence.
-        armScore(Math.max(50, 5000 * delayScale))
+        // Keep accelerated tests from spinning a zero-delay loop.
+        armScore(Math.max(50, (startedMatch.quickPlay ? 1000 : 5000) * delayScale))
       }
       const cancelBoth = (): void => {
         try {
@@ -1727,15 +1835,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         // limit: the bridge is cheat-able client self-report, never
         // authoritative.
         const attackEligible = room.system !== 'qp' && players.length === 2
-        if (attackEligible && match) {
-          match.attack = {
-            nextIgeId: new Map(),
-            targetAssigned: new Set(),
-            targetReady: new Set(),
-            lastIid: new Map(),
-            window: new Map(),
-          }
-        }
+        if (attackEligible && match) match.attack = makeAttackState()
       }
       const wasPlaying = room.playing
       room.generation = Symbol()
@@ -1816,7 +1916,10 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         eligible?.delete(target)
         return
       }
-      if (!match.active.has(c) || !match.active.has(target) || !eligible?.delete(target)) return
+      if (!match.active.has(target)) return
+      if (match.quickPlay) {
+        if (!match.quickPlay.viewers.has(c)) return
+      } else if (!match.active.has(c) || !eligible?.delete(target)) return
       send(c, 65, { gameid: data, data: 'early' })
       return
     }
@@ -2025,6 +2128,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       }
       // Fallback retirement: no winner or match result.
       match.active.delete(c)
+      match.quickPlay?.history.delete(c)
       match.early.get(c)?.clear()
       for (const eligible of match.early.values()) eligible.delete(c)
       // Retire QP before delivery, so a callback cannot replace a session that
@@ -2054,7 +2158,11 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         )
       )
         return
-      if (retireQp) guardedUpdate(room, current)
+      if (retireQp) {
+        if (match.quickPlay)
+          guardedBroadcast(room, 61, { sb: [] }, current, [...match.quickPlay.viewers])
+        guardedUpdate(room, current)
+      }
       return
     }
     // Relay client-owned game events, not authoritative game simulation or replay verification.
@@ -2341,6 +2449,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         let retired = false
         if (room.system === 'qp' && terminalReason != null) {
           match!.active.delete(c)
+          match!.quickPlay?.history.delete(c)
           match!.early.delete(c)
           for (const eligible of match!.early.values()) eligible.delete(c)
           retired = qpShouldRetire(room)
@@ -2382,6 +2491,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           if (!result) room.postResult = undefined
           cancelQpRivalFor(room, retiring, retiringGeneration)
         }
+        if (match?.quickPlay && terminalReason === undefined && cmd !== 67)
+          rememberQpReplay(match.quickPlay, c, rawPayload!)
         const generation = room.generation
         const current = () =>
           rooms.get(room.id) === room &&
@@ -2392,22 +2503,12 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         for (const member of recipients) {
           if (!current()) return
           if (member === c || !room.members.has(member)) continue
-          if (room.system === 'qp' && options.sharedQuickPlay && !match?.gameids.has(member))
-            continue
-          if (member.sent >= MAX_ID) {
-            match?.early.get(member)?.delete(c)
-            safeClose(member, 1008, 'Message sequence exhausted')
-            continue
-          }
-          try {
-            const sent = member.socket.send(concat(header(43, ++member.sent), rawPayload!))
-            if (sent === 0) match?.early.get(member)?.delete(c)
-          } catch {
-            match?.early.get(member)?.delete(c)
-            safeClose(member, 1011, 'Replay delivery failed')
-          }
+          if (match?.quickPlay && !match.quickPlay.viewers.has(member)) continue
+          if (!sendReplay(member, rawPayload!)) match?.early.get(member)?.delete(c)
         }
         if (retired && current()) {
+          if (match?.quickPlay)
+            guardedBroadcast(room, 61, { sb: [] }, current, [...match.quickPlay.viewers])
           if (result) {
             const recipients = [...room.members] // Snapshot before synchronous socket callbacks.
             for (const member of recipients) {

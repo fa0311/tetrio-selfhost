@@ -436,3 +436,70 @@ describe('QP monotonic tower IDs (quickplay-match-id)', () => {
     expect(lobby).toMatchObject({ playing: false, state: 'lobby' })
   }, 30000)
 })
+
+test('shared Quick Play reports live altitude, relays attacks and lets late viewers watch survivors', async () => {
+  const server = createRibbonServer({
+    experimentalGameSetup: true,
+    sharedQuickPlay: true,
+    qpRivalDelayScale: 0.01,
+  })
+  const { a, b } = joinQP(server)
+  a.send(48, { mods: [], tutorial: false })
+  const live = hex('c7050a0008000090')
+  a.sendRaw(live)
+  b.sendRaw(reencodeExt10GameId(live, 2))
+  const attack = ['dsh-attack-v1', 2, 4, 1, 0, 4, 35, 60]
+  a.send(58, attack)
+  expect(b.commands().filter((p) => p.command === 64)).toHaveLength(2)
+  a.send(58, attack)
+  expect(b.commands().filter((p) => p.command === 64)).toHaveLength(2)
+
+  const spectator = client(server, ID_C)
+  spectator.send(129, 'X-QP')
+  spectator.send(53, null)
+  expect(spectator.commands().filter((p) => p.command === 63)).toHaveLength(3)
+  expect(
+    spectator.messages.some(
+      (bytes) => bytes[4] === 62 && Buffer.from(bytes.subarray(5)).equals(live),
+    ),
+  ).toBe(true)
+  spectator.send(70, 2)
+  spectator.send(68, 2)
+  expect(spectator.commands().at(-1)).toMatchObject({
+    command: 65,
+    data: { gameid: 2, data: 'early' },
+  })
+
+  a.send(58, ['dsh-zenith-altitude-v1', 1, 9.6])
+  b.send(58, ['dsh-zenith-altitude-v1', 2, 23.4])
+  a.send(58, ['dsh-zenith-altitude-v1', 2, 99])
+  const board = () =>
+    spectator
+      .commands()
+      .filter((p) => p.command === 61)
+      .at(-1)?.data
+  await Bun.sleep(100)
+  expect(board()).toMatchObject({
+    sb: expect.arrayContaining([
+      expect.objectContaining({ gameid: 1, stats: expect.objectContaining({ altitude: 9.6 }) }),
+      expect.objectContaining({ gameid: 2, stats: expect.objectContaining({ altitude: 23.4 }) }),
+    ]),
+  })
+
+  a.sendRaw(hex(TOPOUT_G1_HEX))
+  b.send(58, ['dsh-attack-v1', 1, 4, 1, 0, 4, 35, 60])
+  expect(a.commands().filter((p) => p.command === 64)).toHaveLength(1)
+  await Bun.sleep(100)
+  expect(board()).toMatchObject({
+    sb: expect.arrayContaining([
+      expect.objectContaining({ gameid: 2, stats: expect.objectContaining({ altitude: 23.4 }) }),
+    ]),
+  })
+  expect(board()).not.toMatchObject({
+    sb: expect.arrayContaining([expect.objectContaining({ gameid: 1 })]),
+  })
+  a.send(68, 2)
+  expect(a.commands().at(-1)).toMatchObject({ command: 65, data: { gameid: 2, data: 'early' } })
+  b.send(50, null)
+  expect(board()).toEqual({ sb: [] })
+})

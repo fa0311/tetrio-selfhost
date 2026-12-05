@@ -505,8 +505,8 @@ export function patchQuickPlayResultFallback(source: string): {
  * the official protocol, makes no claim about native line clears, performs no
  * HTTP, keeps no global state, and opens no new connection. It reuses the
  * existing `e.iom.replay._rollingTarget._ws` socket only when that object
- * already points at this server (`127.0.0.1`, `location.port`, `ws:` for local
- * HTTP, pathname under `/ribbon/`) with `readyState === 1`.
+ * already points at the page host over the matching WebSocket protocol
+ * under `/ribbon/` with `readyState === 1`.
  *
  * Fail-closed: any parse error, missing/ambiguous target, or modified AST
  * returns the original source with `applied:false` and modifies nothing.
@@ -522,11 +522,11 @@ export function patchSelfReportedAttackTap(source: string): {
   // except `location`, `URL`, `r`, `w`, `u`, and `_dsh` already exist in the loop
   // scope (`e` engine, `t` gsm, `n` amount, `s` target gameid, `i` iid).
   const INSERT =
-    'try{if(location.hostname==="127.0.0.1"&&e.iom.IsLocal()&&!e.c.IsServer()){' +
+    'try{if(location.hostname!=="tetr.io"&&e.iom.IsLocal()&&!e.c.IsServer()){' +
     'const r=e.iom.replay._rollingTarget,w=r._ws;' +
     'if(w&&w.readyState===1&&typeof w.url==="string"){' +
     'const u=new URL(w.url);' +
-    'if(u.hostname==="127.0.0.1"&&u.port===location.port&&u.protocol==="ws:"&&u.pathname.indexOf("/ribbon/")===0){' +
+    'if(u.host===location.host&&u.protocol===(location.protocol==="https:"?"wss:":"ws:")&&u.pathname.indexOf("/ribbon/")===0){' +
     'r.send("game.score",["dsh-attack-v1",s,n,i,t.garbageacknowledgements.incoming[s]??0,t.lastoffensive.x,t.lastoffensive.y,e.esm.frame])' +
     '}}}}catch(_dsh){}'
   // Already tapped (or foreign tag): never double-insert.
@@ -902,22 +902,23 @@ export function patchSelfReportedStatsTap(source: string): {
   if (!blockSource.includes(PUSH_TEXT)) return unchanged
   if (!blockSource.includes('fullinterval') || !blockSource.includes('fulloffset')) return unchanged
   const INSERT =
-    'try{if(location.hostname==="127.0.0.1"&&e.iom.IsLocal()&&!e.c.IsServer()){' +
+    'try{if(location.hostname!=="tetr.io"&&e.iom.IsLocal()&&!e.c.IsServer()){' +
     'var _dshF=e.esm.frame;' +
     'if(_dshF>0){' +
     'var _dshN=_dshF-t.setoptions.fulloffset;' +
-    'if(0===_dshN||_dshN%t.setoptions.fullinterval===0){' +
+    'if(t.setoptions.zenith?_dshF%60===0:(0===_dshN||_dshN%t.setoptions.fullinterval===0)){' +
     'var _dshR=e.iom.replay._rollingTarget,_dshW=_dshR&&_dshR._ws;' +
     'if(_dshW&&_dshW.readyState===1&&typeof _dshW.url==="string"){' +
     'var _dshU=new URL(_dshW.url);' +
-    'if(_dshU.hostname==="127.0.0.1"&&_dshU.port===location.port&&_dshU.protocol==="ws:"&&_dshU.pathname.indexOf("/ribbon/")===0){' +
+    'if(_dshU.host===location.host&&_dshU.protocol===(location.protocol==="https:"?"wss:":"ws:")&&_dshU.pathname.indexOf("/ribbon/")===0){' +
+    'if(t.setoptions.zenith){_dshR.send("game.score",["dsh-zenith-altitude-v1",e.esm.gameid,t.stats.zenith.altitude]);}else{' +
     'var _dshG=t.stats.garbage,_dshP=t.stats.piecesplaced,' +
     '_dshM=Math.max(1,_dshF/60),' +
     '_dshI=(_dshG.attack+_dshG.cleared)/Math.max(1,_dshP),' +
     '_dshA=(_dshG.attack||0)/(_dshF/3600||1),' +
     '_dshC=(_dshP||0)/(_dshF/60||1);' +
     '_dshR.send("game.score",["dsh-stats-v1",e.esm.gameid,_dshA,_dshC,_dshI*(_dshP/_dshM)*100,t.stats.kills,_dshG.sent,_dshG.received]);' +
-    '}}}}}}catch(_dshS){}'
+    '}}}}}}}catch(_dshS){}'
   const code = source.slice(0, blockEnd) + INSERT + source.slice(blockEnd)
   // The patched output must remain parsable JavaScript.
   try {
