@@ -30,7 +30,7 @@
     }
   },
   "scripts": {
-    "web:dev": "bun apps/web/src/index.ts",
+    "web:dev": "bun --watch apps/web/src/index.ts",
     "headless:rpc": "bun apps/headless-rpc/src/headless-rpc-cli.ts",
     "browser:bot": "bun apps/browser-tools/src/index.ts bot",
     "browser:observe-board": "bun apps/browser-tools/src/index.ts observe-board",
@@ -44,6 +44,7 @@
     "prepublishOnly": "bun run check && bun run build"
   },
   "dependencies": {
+    "drizzle-orm": "^0.45.0",
     "hono": "^4.10.0",
     "msgpackr": "^1.11.5",
     "oxc-parser": "^0.95.0"

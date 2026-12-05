@@ -29,10 +29,7 @@ export function withOidcEntry(response: Response) {
   return new HTMLRewriter()
     .on('#entry_form > p:not(.modal_also)', {
       element(element) {
-        element.setInnerContent(
-          '<label for="entry_username">Enter your email address to sign in</label>',
-          { html: true },
-        )
+        element.remove()
       },
     })
     .on('#entry_form > form', {
@@ -44,13 +41,8 @@ export function withOidcEntry(response: Response) {
     })
     .on('#entry_username', {
       element(element) {
-        element.setAttribute('type', 'email')
-        element.setAttribute('placeholder', 'EMAIL ADDRESS')
-        element.setAttribute('autocomplete', 'email')
-        element.setAttribute('maxlength', '254')
-        element.setAttribute('required', '')
-        element.setAttribute('name', 'email')
-        element.removeAttribute('class')
+        // Keep the element available for the bundled client's DOM lookups.
+        element.setAttribute('type', 'hidden')
         element.removeAttribute('data-enter')
       },
     })
@@ -60,7 +52,27 @@ export function withOidcEntry(response: Response) {
         element.setAttribute('hidden', '')
         element.setAttribute('style', 'display:none')
         element.after(
-          '<button type="submit" form="oidc-entry" class="oob_button_full ns" style="width:100%;border:0">JOIN</button>',
+          `<button type="submit" form="oidc-entry" class="oob_button_full ns" style="width:100%;border:0">Login with OIDC</button>
+          <script>
+            document.getElementById('entry_button').addEventListener('click', (event) => {
+              event.stopImmediatePropagation()
+              const token = localStorage.getItem('tetrio_userToken') || localStorage.getItem('userToken')
+              if (!token) return
+              fetch('/api/users/me', {
+                cache: 'no-store',
+                headers: { Authorization: 'Bearer ' + token },
+              }).then((response) => {
+                if (response.status !== 401) return
+                const current = localStorage.getItem('tetrio_userToken') || localStorage.getItem('userToken')
+                if (current !== token) return
+                for (const key of ['userToken', 'userID', 'username']) {
+                  localStorage.removeItem(key)
+                  localStorage.removeItem('tetrio_' + key)
+                }
+                location.reload()
+              }).catch(() => {})
+            }, true)
+          </script>`,
           { html: true },
         )
       },

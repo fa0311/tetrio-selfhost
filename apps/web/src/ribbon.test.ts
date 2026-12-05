@@ -1246,6 +1246,22 @@ describe('experimental Quick Play tower start', () => {
     expect(rival.gameid).toBe(2)
   })
 
+  test('a returning Quick Play player can start while their old socket is still connected', () => {
+    const server = createRibbonServer({ experimentalGameSetup: true })
+    const { a, b } = joinQP(server, ID_A, ID_A)
+    a.send(48, { mods: [], tutorial: false })
+    expect(human63(a)).toHaveLength(1)
+
+    b.send(48, { mods: [], tutorial: false })
+    expect(b.commands().filter((packet) => packet.command === 48)).toEqual([])
+    expect(human63(b)).toHaveLength(1)
+    expect(rival63(b)).toHaveLength(1)
+    server.websocket.close(a.socket)
+    b.send(48, { mods: [], tutorial: false })
+    expect(b.commands().at(-1)?.data).toMatchObject({ error: 'Match already started' })
+    server.websocket.close(b.socket)
+  })
+
   test('second START and concurrent sessions are rejected', () => {
     const server = createRibbonServer({ experimentalGameSetup: true })
     const { a, b } = joinQP(server)

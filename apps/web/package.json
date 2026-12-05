@@ -10,6 +10,7 @@
   "dependencies": {
     "@tetrio-selfhost/compatible-api": "workspace:*",
     "@tetrio-selfhost/frontend-proxy": "workspace:*",
+    "drizzle-orm": "^0.45.0",
     "hono": "^4.10.0",
     "msgpackr": "^1.11.5"
   },

@@ -1,3 +1,4 @@
+import { RIVAL_BOT_USERID } from '@tetrio-selfhost/compatible-api/qp-rival'
 import type {
   HeadlessEngine,
   HeadlessGame,
@@ -249,15 +250,24 @@ export async function connectHeadlessRoom(
         break
       }
       case 63: {
-        if (!isQuickPlay || (!entry && state.phase !== 'playing')) return
+        if (!isQuickPlay) return
         const player = record(record(codec.decode(bytes)).player)
-        if (player.userid === userId && entry && state.phase !== 'starting') {
+        if (player.userid === userId && (state.phase === 'lobby' || state.phase === 'ended')) {
           const setup = gameSetup(player)
           if (setup.options.zenith !== true) throw new Error('Expected Zenith game options')
-          quickPlay = { mods: entry.mods, scoreboard: [], submitted: false }
+          const mods = record(player.options).zenith_mods
+          quickPlay = {
+            mods: Array.isArray(mods)
+              ? mods.filter((mod): mod is HeadlessQuickPlayMod =>
+                  quickPlayMods.some((known) => mod === known),
+                )
+              : [],
+            scoreboard: [],
+            submitted: false,
+          }
           rival = undefined
           await begin(setup)
-        } else if (quickPlay && state.phase === 'playing' && player.gameid === state.gameId + 1) {
+        } else if (quickPlay && state.phase === 'playing' && player.userid === RIVAL_BOT_USERID) {
           const current = state
           const setup = gameSetup(player)
           const game = await engine.createRoomGame(setup.options)

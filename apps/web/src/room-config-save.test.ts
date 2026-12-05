@@ -1,4 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { openDatabase } from './database'
 import {
   createRibbonServer,
   decodeRibbonPacket,
@@ -45,7 +49,10 @@ function setupRoom() {
 }
 
 const latest138 = (peer: ReturnType<typeof client>) =>
-  peer.commands().filter((p) => p.command === 138).at(-1)!.data as any
+  peer
+    .commands()
+    .filter((p) => p.command === 138)
+    .at(-1)!.data as any
 
 describe('custom room configuration save', () => {
   test('new rooms echo DEFAULT values so the settings screen agrees with the game', () => {
@@ -53,7 +60,13 @@ describe('custom room configuration save', () => {
     const room = latest138(host)
     expect(room.options.allow180).toBe(true)
     expect(room.options.presets).toBe('DEFAULT')
-    expect(room.match).toMatchObject({ gamemode: 'versus', modename: 'VERSUS', ft: 1, wb: 1, gp: 0 })
+    expect(room.match).toMatchObject({
+      gamemode: 'versus',
+      modename: 'VERSUS',
+      ft: 1,
+      wb: 1,
+      gp: 0,
+    })
   })
 
   test('host save merges, broadcasts, and applies to the next start', () => {
@@ -145,11 +158,17 @@ describe('custom room configuration save', () => {
       [{ index: 'options.nextcount', value: '7' }],
       [{ index: 'options.nope', value: true }],
       [{ index: 'match.gamemode', value: 'royale' }],
-      [{ index: 'options.allow180', value: false }, { index: 'options.nope', value: 1 }],
+      [
+        { index: 'options.allow180', value: false },
+        { index: 'options.nope', value: 1 },
+      ],
     ]
     for (const data of bad) {
       host.send(137, data)
-      expect(host.commands().at(-1)).toMatchObject({ command: 137, data: { error: expect.any(String) } })
+      expect(host.commands().at(-1)).toMatchObject({
+        command: 137,
+        data: { error: expect.any(String) },
+      })
     }
     // No partial state leaked: the game still starts with DEFAULT rules.
     host.send(132, null)
@@ -165,4 +184,52 @@ describe('custom room configuration save', () => {
     a.send(137, [{ index: 'options.allow180', value: false }])
     expect(a.commands().at(-1)).toMatchObject({ command: 137, data: { error: expect.any(String) } })
   })
+})
+
+test('a saved room can be reopened with its settings after restarting', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tetrio-room-store-'))
+  const path = join(dir, 'rooms.sqlite')
+  try {
+    const initial = openDatabase(path)
+    let roomId: string
+    try {
+      const server = createRibbonServer({ roomStore: initial.rooms })
+      const host = client(server, ID_A)
+      host.send(128, false)
+      roomId = latest138(host).id
+      host.send(137, [
+        { index: 'options.allow180', value: false },
+        { index: 'options.bagtype', value: '14-BAG' },
+        { index: 'name', value: 'Saved room' },
+        { index: 'public', value: true },
+        { index: 'match.ft', value: '3' },
+      ])
+      expect(latest138(host)).toMatchObject({ public: true, name: 'Saved room' })
+      host.send(130, null)
+    } finally {
+      initial.close()
+    }
+
+    const reopened = openDatabase(path)
+    try {
+      const server = createRibbonServer({ roomStore: reopened.rooms })
+      const host = client(server, ID_B)
+      expect(server.publicRooms()).toHaveLength(0)
+      host.send(129, roomId.toLowerCase())
+      expect(latest138(host)).toMatchObject({
+        id: roomId,
+        state: 'lobby',
+        name: 'Saved room',
+        public: true,
+        options: { allow180: false, bagtype: '14-bag' },
+        match: { ft: 3 },
+        players: [{ _id: ID_B }],
+      })
+      expect(server.publicRooms()[0]?.id).toBe(roomId)
+    } finally {
+      reopened.close()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -27,13 +27,22 @@ export interface RibbonUser {
   username: string
   role?: 'user' | 'bot' | 'anon'
 }
+export interface RoomStore {
+  create(id: string, config: RoomConfigState): boolean
+  get(id: string): RoomConfigState | undefined
+  save(id: string, config: RoomConfigState): void
+}
+
 export interface RibbonOptions {
+  roomStore?: RoomStore
   /** Mock default accepts any nonempty token as both id and username. Supply real verification for untrusted networks. */
   authenticate?: (token: string) => RibbonUser | null
   maxPacketBytes?: number
   maxRoomSize?: number
   /** Opt in to unverified engine-fallback game.ready/start, without simulation. */
   experimentalGameSetup?: boolean
+  /** Start one Zenith match for the eligible players in the Quick Play lobby. */
+  sharedQuickPlay?: boolean
   /**
    * Opt-in local self-reported garbage experiment. Requires
    * experimentalGameSetup; only 2 original active players in a non-system
@@ -713,7 +722,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       name:
         room.system === 'qp'
           ? 'Quick Play'
-          : (configured!.room.name.trim() || `${room.host.user!.username}'s room`),
+          : configured!.room.name.trim() || `${room.host.user!.username}'s room`,
       type: 'custom',
       state: room.playing ? 'ingame' : 'lobby',
       public: room.public,
@@ -823,7 +832,15 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       }
       const botGameid = room.qpBot !== undefined ? room.match.gameids.get(room.qpBot) : undefined
       if (room.qpBot !== undefined && botGameid !== undefined) {
-        rows.push(buildScoreboardRow(RIVAL_BOT_USERID, RIVAL_BOT_USERNAME, botGameid, rivalAltitude, rivalRank))
+        rows.push(
+          buildScoreboardRow(
+            RIVAL_BOT_USERID,
+            RIVAL_BOT_USERNAME,
+            botGameid,
+            rivalAltitude,
+            rivalRank,
+          ),
+        )
       }
     }
     return rows.sort((a, b) => b.stats.altitude - a.stats.altitude)
@@ -917,6 +934,10 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     c.bracket = undefined
     if (!room) return
     const aborted = abortUnreportedDeparture(room, c)
+    const departedGameId =
+      options.sharedQuickPlay && room.system === 'qp' && room.match?.active.has(c)
+        ? room.match.gameids.get(c)
+        : undefined
     room.members.delete(c)
     room.match?.active.delete(c)
     room.postResult?.delete(c)
@@ -946,6 +967,22 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       if (aborted) {
         const current = matchGuard(room, undefined, false)
         if (guardedBroadcast(room, 56, null, current)) guardedUpdate(room, current)
+      } else if (departedGameId !== undefined && room.match) {
+        const match = room.match
+        const current = matchGuard(room, match, true)
+        if (
+          guardedBroadcast(
+            room,
+            67,
+            {
+              gameid: departedGameId,
+              data: { gameoverreason: 'forfeit', fire: 0, killer: { gameid: 0, type: 'sizzle' } },
+            },
+            current,
+            [...match.gameids.keys()],
+          )
+        )
+          guardedUpdate(room, current)
       } else if (qpRetired) {
         const current = matchGuard(room, undefined, false)
         guardedUpdate(room, current)
@@ -979,21 +1016,29 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     if (cmd === 16 || cmd === 1) return
     if (cmd === 128) {
       if (c.room) return fail(c, cmd, 'Already in a room')
-      let id: string
-      do {
-        id = Array.from(bytes(4), (x) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[x % 26]).join('')
-      } while (rooms.has(id))
-      const room: Room = {
-        id,
-        host: c,
-        members: new Set([c]),
-        playing: false,
-        public: data === true,
-        roomConfig: defaultRoomConfig(),
+      const roomConfig = defaultRoomConfig()
+      roomConfig.room.public = data === true
+      let room: Room | undefined
+      try {
+        for (let attempt = 0; attempt < 32; attempt++) {
+          const id = Array.from(bytes(4), (x) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[x % 26]).join('')
+          if (rooms.has(id) || options.roomStore?.create(id, roomConfig) === false) continue
+          room = {
+            id,
+            host: c,
+            members: new Set([c]),
+            playing: false,
+            public: roomConfig.room.public,
+            roomConfig,
+          }
+          break
+        }
+      } catch {
+        return fail(c, cmd, 'Could not save the room')
       }
-      room.roomConfig.room.public = room.public
-      rooms.set(id, room)
-      c.room = id
+      if (!room) return fail(c, cmd, 'Could not allocate a room ID')
+      rooms.set(room.id, room)
+      c.room = room.id
       // Keep the mock create ack for existing consumers; the web client enters
       // the lobby on room.join, not on room.create.
       send(c, cmd, { success: true, room: snapshot(room) })
@@ -1044,8 +1089,28 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         update(room)
         return
       }
-      const room = typeof roomId === 'string' ? rooms.get(roomId.toUpperCase()) : undefined
+      if (!upper) return fail(c, cmd, 'Room not found or full')
+      let room = rooms.get(upper)
+      if (!room && /^[A-Z]{4}$/.test(upper)) {
+        let roomConfig: RoomConfigState | undefined
+        try {
+          roomConfig = options.roomStore?.get(upper)
+        } catch {
+          return fail(c, cmd, 'Could not load the room')
+        }
+        if (roomConfig) {
+          room = {
+            id: upper,
+            host: c,
+            members: new Set(),
+            playing: false,
+            public: roomConfig.room.public,
+            roomConfig,
+          }
+        }
+      }
       if (!room || room.members.size >= maxRoomSize) return fail(c, cmd, 'Room not found or full')
+      rooms.set(room.id, room)
       room.members.add(c)
       c.room = room.id
       // Captured modern room.join includes id, banner and silent; retain mock ack too.
@@ -1188,8 +1253,6 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         }
       }
       if (typeof tutorial !== 'boolean') return fail(c, cmd, 'Invalid Quick Play start')
-      if (room.playing || room.match) return fail(c, cmd, 'Match already started')
-      if (c.bracket === 'spectator') return fail(c, cmd, 'Spectators cannot start practice')
       const userid = c.user?.id
       const username = c.user?.username
       if (
@@ -1199,6 +1262,25 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         !username.trim()
       )
         return fail(c, cmd, 'Cannot build experimental game setup for this player')
+      if (room.playing || room.match) {
+        // A reload can join before the old tab's close reaches Ribbon.
+        // Only a newer connection for the same player may replace that run.
+        const members = [...room.members]
+        const previous = members
+          .slice(0, members.indexOf(c))
+          .find((member) => member.user?.id === userid && room.match?.active.has(member))
+        if (!previous || c.bracket === 'spectator') return fail(c, cmd, 'Match already started')
+        if (
+          options.sharedQuickPlay &&
+          [...room.match!.active].some((member) => member !== previous && room.members.has(member))
+        )
+          return fail(c, cmd, 'Match already started')
+        leave(previous)
+        send(previous, 130, { success: true })
+        if (rooms.get(room.id) !== room || !room.members.has(c)) return
+        if (room.playing || room.match) return fail(c, cmd, 'Match already started')
+      }
+      if (c.bracket === 'spectator') return fail(c, cmd, 'Spectators cannot start practice')
       // Per-live-room monotonic non-reused 13-bit game IDs, mirroring
       // custom starts: one for the starter, one for the virtual rival.
       // Validate input/user first; reject exhaustion before touching
@@ -1209,10 +1291,29 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       // claim, and raw unsupported replay formats stay opaque. No result is
       // ever fabricated for Quick Play: the tower ends open-ended and the
       // local client falls back to its own replay statistics.
+      const humans = [c]
+      const playerIds = new Set([userid, RIVAL_BOT_USERID])
+      if (options.sharedQuickPlay) {
+        for (const member of room.members) {
+          const user = member.user
+          if (
+            !user ||
+            member.bracket === 'spectator' ||
+            user.role === 'bot' ||
+            !/^[0-9a-f]{24}$/i.test(user.id) ||
+            !user.username.trim() ||
+            playerIds.has(user.id)
+          )
+            continue
+          playerIds.add(user.id)
+          humans.push(member)
+        }
+      }
       const chosenGameId = room.nextGameId ?? 1
-      if (chosenGameId < 1 || chosenGameId + 1 > 8191)
+      const rivalGameId = chosenGameId + humans.length
+      if (chosenGameId < 1 || rivalGameId > 8191)
         return fail(c, cmd, 'Experimental game IDs exhausted for this room')
-      room.nextGameId = chosenGameId + 2
+      room.nextGameId = rivalGameId + 1
       const rival = room.qpBot ?? makeQpBotConn()
       room.qpBot = rival
       const towerSeed = new DataView(bytes(4).buffer).getUint32(0) & 0x7fffffff
@@ -1220,16 +1321,18 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       try {
         setup = buildMockMatch({
           players: [
-            { userid, username, gameid: chosenGameId },
-            { userid: RIVAL_BOT_USERID, username: RIVAL_BOT_USERNAME, gameid: chosenGameId + 1 },
+            ...humans.map((member, index) => ({
+              userid: member.user!.id,
+              username: member.user!.username,
+              gameid: chosenGameId + index,
+            })),
+            { userid: RIVAL_BOT_USERID, username: RIVAL_BOT_USERNAME, gameid: rivalGameId },
           ],
           seed: towerSeed,
         })
       } catch {
         return fail(c, cmd, 'Cannot build experimental game setup for this player')
       }
-      const humanBase = setup.ready.players[0]!
-      const rivalBase = setup.ready.players[1]!
       // Fresh arrays per start: never share the inbound mods reference and
       // never reuse a cached zenith_mods array across sessions.
       const standardHas = (name: string) => selectedStandardMods?.includes(name) === true
@@ -1248,42 +1351,32 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         doublehole: standardHas('doublehole'),
         allspin: standardHas('allspin'),
       }
-      const humanPlayer = {
-        ...humanBase,
+      const players = setup.ready.players.map((player) => ({
+        ...player,
         options: {
           ...buildRivalTowerOptions({
-            gameid: chosenGameId,
-            username,
+            gameid: player.gameid,
+            username: player.options.username,
             seed: towerSeed,
             mods: modArray,
             flags: modFlags,
           }),
-          ...(tutorial ? { tutorial: true } : {}),
+          ...(tutorial && player.userid === userid ? { tutorial: true } : {}),
         },
-      }
-      const rivalPlayer = {
-        ...rivalBase,
-        options: buildRivalTowerOptions({
-          gameid: chosenGameId + 1,
-          username: RIVAL_BOT_USERNAME,
-          seed: towerSeed,
-          mods: modArray,
-          flags: modFlags,
-        }),
-      }
-      // State before send; both game.replay.enter (63) unicast to the starter
-      // only. Never generic 51/52, never broadcast: spectators get no fake
-      // game state (same scoping as the previous solo flow).
+      }))
+      const participants = [...humans, rival]
       room.generation = Symbol()
       room.playing = true
       room.match = {
-        gameids: new Map([
-          [c, chosenGameId],
-          [rival, chosenGameId + 1],
-        ]),
-        active: new Set([c, rival]),
+        gameids: new Map(participants.map((member, index) => [member, chosenGameId + index])),
+        active: new Set(participants),
         eliminated: [],
-        early: new Map([[c, new Set([rival])]]),
+        early: new Map(
+          humans.map((member) => [
+            member,
+            new Set(participants.filter((opponent) => opponent !== member)),
+          ]),
+        ),
       }
       room.postResult = undefined
       room.forfeitGrace = undefined
@@ -1291,48 +1384,66 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       const startedGeneration = room.generation
       const delayScaleOption = options.qpRivalDelayScale
       const delayScale =
-        typeof delayScaleOption === 'number' &&
-        delayScaleOption >= 0 &&
-        delayScaleOption <= 60000
+        typeof delayScaleOption === 'number' && delayScaleOption >= 0 && delayScaleOption <= 60000
           ? delayScaleOption
           : 1
-      if (
-        (!send(c, 63, { player: humanPlayer }) || !send(c, 63, { player: rivalPlayer })) &&
-        room.match === startedMatch &&
-        room.generation === startedGeneration
-      ) {
-        room.playing = false
-        room.match = undefined
-        cancelQpRivalFor(room, startedMatch, startedGeneration)
-        return
+      const current = matchGuard(room, startedMatch, true)
+      for (const [index, member] of humans.entries()) {
+        if (!current()) return
+        if (!startedMatch.active.has(member) || !room.members.has(member)) continue
+        const orderedPlayers = [players[index]!, ...players.filter((_, i) => i !== index)]
+        for (const player of orderedPlayers) {
+          if (!current()) return
+          if (!startedMatch.active.has(member) || !room.members.has(member)) break
+          if (send(member, 63, { player })) continue
+          if (!current()) return
+          if (options.sharedQuickPlay && humans.length > 1) {
+            leave(member)
+            safeClose(member, 1011, 'Game setup delivery failed')
+          } else {
+            room.playing = false
+            room.match = undefined
+            cancelQpRivalFor(room, startedMatch, startedGeneration)
+          }
+          break
+        }
       }
       if (room.match !== startedMatch || room.generation !== startedGeneration) return
       // Prerecorded rival: one full snapshot, then live replay frames at
       // recorded pacing, ending in the recording's natural topout. The
       // client renders these exactly like relayed opponent traffic.
+      const canWatch = (member: Connection) =>
+        room.members.has(member) && (options.sharedQuickPlay || startedMatch.active.has(member))
+      const sendToHumans = (deliver: (member: Connection) => boolean) => {
+        let delivered = false
+        for (const member of humans) {
+          if (!current()) return false
+          if (canWatch(member) && deliver(member)) delivered = true
+        }
+        return delivered && current()
+      }
       const cancelRivalStream = scheduleRivalStream(
-        chosenGameId + 1,
+        rivalGameId,
         {
-          sendSnapshot: (data) => send(c, 65, data),
-          sendLiveFrame: (body) => {
-            if (c.sent >= MAX_ID) {
-              safeClose(c, 1008, 'Message sequence exhausted')
-              return false
-            }
-            try {
-              // `body` is the opaque ext10 value, not a Ribbon command.
-              const sent = c.socket.send(concat(header(43, ++c.sent), new Uint8Array([62]), body))
-              if (sent === 0) return false
-              return true
-            } catch {
-              safeClose(c, 1011, 'Replay delivery failed')
-              return false
-            }
-          },
-          isLive: () =>
-            room.match === startedMatch &&
-            room.generation === startedGeneration &&
-            room.members.has(c),
+          sendSnapshot: (data) => sendToHumans((member) => send(member, 65, data)),
+          sendLiveFrame: (body) =>
+            sendToHumans((member) => {
+              if (member.sent >= MAX_ID) {
+                safeClose(member, 1008, 'Message sequence exhausted')
+                return false
+              }
+              try {
+                return (
+                  member.socket.send(
+                    concat(header(43, ++member.sent), new Uint8Array([62]), body),
+                  ) !== 0
+                )
+              } catch {
+                safeClose(member, 1011, 'Replay delivery failed')
+                return false
+              }
+            }),
+          isLive: () => current() && humans.some(canWatch),
         },
         delayScale,
       )
@@ -1398,7 +1509,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (
           room.match !== startedMatch ||
           room.generation !== startedGeneration ||
-          !room.members.has(c)
+          !humans.some(canWatch)
         )
           return
         let scoreboard: ReturnType<typeof qpScoreboard>
@@ -1413,7 +1524,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           stopScore()
           return
         }
-        if (!send(c, 61, { sb: scoreboard })) return
+        if (!sendToHumans((member) => send(member, 61, { sb: scoreboard }))) return
         // The send above can synchronously retire (and cancel) this loop or
         // replace it; re-check the latch and the generation guard so the old
         // tick never re-arms itself over a newer state.
@@ -1421,7 +1532,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (
           room.match !== startedMatch ||
           room.generation !== startedGeneration ||
-          !room.members.has(c)
+          !humans.some(canWatch)
         )
           return
         // Keep accelerated test configurations from spinning a zero-delay loop.
@@ -1486,6 +1597,11 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         next = applyRoomConfigEntries(room.roomConfig, data)
       } catch {
         return fail(c, cmd, 'Unsupported room configuration')
+      }
+      try {
+        options.roomStore?.save(room.id, next)
+      } catch {
+        return fail(c, cmd, 'Could not save the room')
       }
       room.roomConfig = next
       room.public = next.room.public
@@ -2224,12 +2340,10 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         let result: ReturnType<typeof buildMockGameEnd> | undefined
         let retired = false
         if (room.system === 'qp' && terminalReason != null) {
-          // Single-player tower practice or a tower session alongside the
-          // virtual rival: a recognized terminal replay retires the room-wide
-          // session with no invented winner/topout result. The terminal
-          // itself is still relayed below before the lobby update, and the
-          // local client falls back to its own replay statistics.
-          retired = true
+          match!.active.delete(c)
+          match!.early.delete(c)
+          for (const eligible of match!.early.values()) eligible.delete(c)
+          retired = qpShouldRetire(room)
         } else if (match?.gameids.size === 2 && match.active.size === 2 && selfReportedLoss) {
           const players = [...match.gameids.keys()]
           if (players.every((player) => match.active.has(player) && room.members.has(player))) {
@@ -2278,6 +2392,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         for (const member of recipients) {
           if (!current()) return
           if (member === c || !room.members.has(member)) continue
+          if (room.system === 'qp' && options.sharedQuickPlay && !match?.gameids.has(member))
+            continue
           if (member.sent >= MAX_ID) {
             match?.early.get(member)?.delete(c)
             safeClose(member, 1008, 'Message sequence exhausted')

@@ -49,7 +49,7 @@ describe('patchQuickPlayResultFallback', () => {
   const minimal =
     'async function er(e,t){const s=await new Promise((e=>{t._submitResolve=e}));return s}'
   const replacement =
-    'new Promise((resolve=>{t._submitResolve=resolve;if(location.hostname==="127.0.0.1"&&e?.options?.zenith===true)setTimeout(()=>{if(t._submitResolve!==resolve)return;const x=e.replay?.results;if(x?.stats&&x?.aggregatestats)t.HasSubmitted({xp:0,ranks:null,ally:null,submitted:false,record:{gamemode:"zenith",results:x,extras:{zenith:{mods:e.options.zenith_mods??[],peakPos:0,finalPos:0}}}})},1000)}))'
+    'new Promise((resolve=>{t._submitResolve=resolve;if(location.hostname!=="tetr.io"&&e?.options?.zenith===true)setTimeout(()=>{if(t._submitResolve!==resolve)return;const x=e.replay?.results;if(x?.stats&&x?.aggregatestats)t.HasSubmitted({xp:0,ranks:null,ally:null,submitted:false,record:{gamemode:"zenith",results:x,extras:{zenith:{mods:e.options.zenith_mods??[],peakPos:0,finalPos:0}}}})},1000)}))'
 
   function loadEr(
     code: string,
@@ -68,7 +68,7 @@ describe('patchQuickPlayResultFallback', () => {
     expect(result.applied).toBe(true)
     expect(result.code).toBe(minimal.replace('new Promise((e=>{t._submitResolve=e}))', replacement))
     expect(result.code).toContain('await ' + replacement)
-    expect(result.code).toContain('location.hostname==="127.0.0.1"')
+    expect(result.code).toContain('location.hostname!=="tetr.io"')
     expect(result.code).toContain('submitted:false')
     // The target is gone, so a second pass must not apply.
     expect(patchQuickPlayResultFallback(result.code).applied).toBe(false)
@@ -83,6 +83,14 @@ describe('patchQuickPlayResultFallback', () => {
       'await new Promise((e=>ni.setUnsafeTimeout(e,n+1500-Date.now())));return s}'
     const patched = patchQuickPlayResultFallback(source)
     expect(patched).toEqual({ applied: true, code: source.replace(wait, replacement) })
+    const renamed = source
+      .replace('ir(e,t)', 'tr(e,t)')
+      .replace('sr.TRANSITION_LOCK', 'er.TRANSITION_LOCK')
+      .replaceAll('ni.', 'Js.')
+    expect(patchQuickPlayResultFallback(renamed)).toEqual({
+      applied: true,
+      code: renamed.replace(wait, replacement),
+    })
     for (const variant of [
       patched.code,
       minimal.replace('er(e,t)', 'ir(e,t)'),
@@ -167,47 +175,50 @@ describe('patchQuickPlayResultFallback', () => {
     expect(blockResult.code).toContain(replacement)
   })
 
-  test('local fallback reuses real e.replay.results with submitted:false', async () => {
-    const patched = patchQuickPlayResultFallback(minimal)
-    expect(patched.applied).toBe(true)
-    const results = { stats: { score: 7 }, aggregatestats: { pieces: 9 }, marker: 'real' }
-    const e = { options: { zenith: true, zenith_mods: ['glass'] }, replay: { results } }
-    let timer: { cb: () => void; ms: number } | null = null
-    const fakeSetTimeout = ((cb: () => void, ms: number) => {
-      timer = { cb, ms }
-      return 0 as unknown
-    }) as unknown as (cb: () => void, ms: number) => unknown
-    const calls: unknown[] = []
-    const t = {
-      _submitResolve: null as null | ((value: unknown) => void),
-      HasSubmitted(value: unknown) {
-        calls.push(value)
-        this._submitResolve?.(value)
-        this._submitResolve = null
-      },
-    }
-    const er = loadEr(patched.code, { hostname: '127.0.0.1' }, fakeSetTimeout)
-    const pending = er(e, t)
-    expect(typeof t._submitResolve).toBe('function')
-    expect(timer).not.toBeNull()
-    expect(timer!.ms).toBe(1000)
-    timer!.cb()
-    expect(calls).toHaveLength(1)
-    const submitted = calls[0] as {
-      submitted: boolean
-      record: { gamemode: string; results: unknown; extras: { zenith: { mods: unknown } } }
-    }
-    expect(submitted.submitted).toBe(false)
-    expect(submitted.record.gamemode).toBe('zenith')
-    // Real local data flows through by identity; nothing is hardcoded.
-    expect(submitted.record.results).toBe(results)
-    expect((submitted.record.results as typeof results).stats).toBe(results.stats)
-    expect(submitted.record.extras.zenith.mods).toEqual(['glass'])
-    expect(await pending).toBe(submitted)
-    expect(t._submitResolve).toBeNull()
-  })
+  test.each(['127.0.0.1', 'localhost', 'play.example.com'])(
+    'local fallback on %s reuses real e.replay.results with submitted:false',
+    async (hostname) => {
+      const patched = patchQuickPlayResultFallback(minimal)
+      expect(patched.applied).toBe(true)
+      const results = { stats: { score: 7 }, aggregatestats: { pieces: 9 }, marker: 'real' }
+      const e = { options: { zenith: true, zenith_mods: ['glass'] }, replay: { results } }
+      let timer: { cb: () => void; ms: number } | null = null
+      const fakeSetTimeout = ((cb: () => void, ms: number) => {
+        timer = { cb, ms }
+        return 0 as unknown
+      }) as unknown as (cb: () => void, ms: number) => unknown
+      const calls: unknown[] = []
+      const t = {
+        _submitResolve: null as null | ((value: unknown) => void),
+        HasSubmitted(value: unknown) {
+          calls.push(value)
+          this._submitResolve?.(value)
+          this._submitResolve = null
+        },
+      }
+      const er = loadEr(patched.code, { hostname }, fakeSetTimeout)
+      const pending = er(e, t)
+      expect(typeof t._submitResolve).toBe('function')
+      expect(timer).not.toBeNull()
+      expect(timer!.ms).toBe(1000)
+      timer!.cb()
+      expect(calls).toHaveLength(1)
+      const submitted = calls[0] as {
+        submitted: boolean
+        record: { gamemode: string; results: unknown; extras: { zenith: { mods: unknown } } }
+      }
+      expect(submitted.submitted).toBe(false)
+      expect(submitted.record.gamemode).toBe('zenith')
+      // Real local data flows through by identity; nothing is hardcoded.
+      expect(submitted.record.results).toBe(results)
+      expect((submitted.record.results as typeof results).stats).toBe(results.stats)
+      expect(submitted.record.extras.zenith.mods).toEqual(['glass'])
+      expect(await pending).toBe(submitted)
+      expect(t._submitResolve).toBeNull()
+    },
+  )
 
-  test('fallback respects an earlier server response and stays quiet off 127.0.0.1', async () => {
+  test('fallback respects an earlier server response and stays quiet on tetr.io', async () => {
     const patched = patchQuickPlayResultFallback(minimal)
     expect(patched.applied).toBe(true)
     const results = { stats: {}, aggregatestats: {} }

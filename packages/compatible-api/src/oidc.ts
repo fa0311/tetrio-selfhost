@@ -1,9 +1,19 @@
+import { createHash } from 'node:crypto'
 import type { Hono } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import * as oidc from 'openid-client'
 import type { MockUser } from './api'
 
+type OidcAccount = Pick<MockUser, 'id' | 'username'>
+
+export interface OidcStore {
+  list(scope: string): OidcAccount[]
+  saveSession(scope: string, account: OidcAccount, tokenHash: string): void
+  findSession(scope: string, tokenHash: string): OidcAccount | undefined
+}
+
 export interface OidcOptions {
+  store?: OidcStore
   issuer: string
   clientId: string
   clientSecret?: string
@@ -13,6 +23,27 @@ export interface OidcOptions {
 }
 
 const lifetime = 300
+
+function profileUsername(profile: Record<string, unknown>) {
+  for (const value of [
+    profile.preferred_username,
+    profile.nickname,
+    profile.name,
+    profile.given_name,
+  ]) {
+    if (typeof value !== 'string') continue
+    const username = value
+      .normalize('NFKD')
+      .replace(/\p{Mark}/gu, '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^[_-]+|[_-]+$/g, '')
+      .slice(0, 20)
+    if (username) return username
+  }
+  return ''
+}
 
 export function registerOidcRoutes(
   app: Hono,
@@ -59,7 +90,14 @@ export function registerOidcRoutes(
       expires: number
     }
   >()
+  const scope = JSON.stringify([issuer.href, options.clientId, redirect.origin])
   const accounts = new Map<string, MockUser>()
+  for (const account of options.store?.list(scope) ?? []) {
+    const user: MockUser = { ...account, role: 'user', token: '' }
+    accounts.set(user.id, user)
+    users.push(user)
+  }
+  const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
   let configuration: Promise<oidc.Configuration> | undefined
 
   function discover() {
@@ -90,8 +128,12 @@ export function registerOidcRoutes(
     const failure = (error: string, status: 400 | 502 | 503) =>
       form ? c.text(error, status) : c.json({ error }, status)
     const body = await readBody(c.req.raw, form).catch(() => undefined)
+    if (c.req.raw.body && body === undefined) return failure('Invalid request body', 400)
     const email = body && typeof body === 'object' && 'email' in body ? body.email : undefined
-    if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+    if (
+      email != null &&
+      (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email))
+    ) {
       return failure('Enter a valid email address', 400)
     }
 
@@ -105,7 +147,7 @@ export function registerOidcRoutes(
         redirect_uri: redirect.href,
         response_type: 'code',
         scope: 'openid profile email',
-        login_hint: email,
+        ...(typeof email === 'string' ? { login_hint: email } : {}),
         code_challenge: challenge,
         code_challenge_method: 'S256',
         state,
@@ -157,7 +199,8 @@ export function registerOidcRoutes(
     try {
       const callback = new URL(redirect)
       callback.search = new URL(c.req.url).search
-      const tokens = await oidc.authorizationCodeGrant(await discover(), callback, {
+      const config = await discover()
+      const tokens = await oidc.authorizationCodeGrant(config, callback, {
         expectedState: state,
         expectedNonce: transaction.nonce,
         pkceCodeVerifier: transaction.verifier,
@@ -165,28 +208,40 @@ export function registerOidcRoutes(
       const claims = tokens.claims()
       if (!claims?.sub) return failure()
       const identity = JSON.stringify([claims.iss, claims.sub])
-      let user = accounts.get(identity)
-      if (!user) {
-        const id = Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('hex')
-        const name =
-          typeof claims.preferred_username === 'string'
-            ? claims.preferred_username
-                .toLowerCase()
-                .replace(/[^a-z0-9_-]/g, '')
-                .slice(0, 20)
-            : ''
-        let username = name || `oidc-${id.slice(0, 10)}`
-        if (users.some((existing) => existing.username.toLowerCase() === username))
-          username = `oidc-${id}`
-        user = { id, username, role: 'user', token: crypto.randomUUID() }
-        accounts.set(identity, user)
+      let name = profileUsername(claims)
+      if (!name && config.serverMetadata().userinfo_endpoint) {
+        const profile = await oidc
+          .fetchUserInfo(config, tokens.access_token, claims.sub)
+          .catch(() => undefined)
+        if (profile) name = profileUsername(profile)
+      }
+
+      const id = createHash('sha256').update(identity).digest('hex').slice(0, 24)
+      const existing = accounts.get(id)
+      let username = existing?.username ?? `oidc-${id.slice(0, 10)}`
+      if (
+        (!existing || username === `oidc-${id.slice(0, 10)}` || username === `oidc-${id}`) &&
+        name &&
+        !users.some((user) => user.id !== id && user.username.toLowerCase() === name)
+      )
+        username = name
+      if (!existing && users.some((user) => user.username.toLowerCase() === username))
+        username = `oidc-${id}`
+
+      const token = existing?.token || crypto.randomUUID()
+      options.store?.saveSession(scope, { id, username }, hashToken(token))
+      if (existing) {
+        existing.username = username
+      } else {
+        const user: MockUser = { id, username, role: 'user', token: options.store ? '' : token }
+        accounts.set(id, user)
         users.push(user)
       }
       return c.html(`<!doctype html><meta charset="utf-8"><title>Signing in</title>
         <script nonce="${scriptNonce}">
-          localStorage.setItem('tetrio_userToken', ${JSON.stringify(user.token)})
-          localStorage.setItem('tetrio_userID', ${JSON.stringify(user.id)})
-          localStorage.setItem('tetrio_username', ${JSON.stringify(user.username)})
+          localStorage.setItem('tetrio_userToken', ${JSON.stringify(token)})
+          localStorage.setItem('tetrio_userID', ${JSON.stringify(id)})
+          localStorage.setItem('tetrio_username', ${JSON.stringify(username)})
           location.replace('/')
         </script>
         <noscript>Enable JavaScript to sign in.</noscript>`)
@@ -194,4 +249,11 @@ export function registerOidcRoutes(
       return failure()
     }
   })
+  return (token: string): MockUser | undefined => {
+    if (options.store) {
+      const account = options.store.findSession(scope, hashToken(token))
+      return account && { ...account, role: 'user', token: '' }
+    }
+    return users.find((user) => user.token === token)
+  }
 }

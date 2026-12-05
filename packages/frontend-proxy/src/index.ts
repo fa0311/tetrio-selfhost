@@ -77,6 +77,11 @@ function isAllowedOnDemandMime(pathname: string, contentType: string): boolean {
     // No octet-stream fallback: without safe format evidence it stays rejected.
     case 'rsd':
       return EXACT_ON_DEMAND_RSD_PATHNAMES.has(pathname) && mime === 'application/rsd+xml'
+    case 'fnt':
+      return (
+        (pathname === '/res/font/seg.fnt' || pathname === '/res/font/hun.fnt') &&
+        mime === 'application/octet-stream'
+      )
     case 'png':
       return mime === 'image/png'
     case 'jpg':
@@ -179,6 +184,11 @@ function patchGameInWorker(request: PatchWorkerRequest): Promise<string> {
 export function createFrontendProxy(options: FrontendProxyOptions) {
   const { client, experimentalGameSetup } = options
   const app = new Hono()
+  app.use('*', async (c, next) => {
+    await next()
+    if (c.res.status !== 200) return
+    c.header('Cache-Control', isDocument(c.req.path) ? 'private, no-cache' : 'private, max-age=300')
+  })
   const bootstrap = client?.scripts.find(
     (script) => new URL(script.path, 'http://localhost').pathname === '/bootstrap.js',
   )

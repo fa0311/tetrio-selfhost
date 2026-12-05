@@ -4,9 +4,15 @@ import { resolve } from 'node:path'
 import { createCompatibleApi, type OidcOptions } from '@tetrio-selfhost/compatible-api'
 import { createFrontendProxy, type DownloadedClient } from '@tetrio-selfhost/frontend-proxy'
 import { isValidLocalBoardOrigin } from '@tetrio-selfhost/frontend-proxy/bot-board-patch'
-import { createRibbonServer, type RibbonSocketData } from '@tetrio-selfhost/compatible-api/ribbon'
+import {
+  createRibbonServer,
+  type RibbonSocketData,
+  type RoomStore,
+} from '@tetrio-selfhost/compatible-api/ribbon'
 import { logger } from 'hono/logger'
 import { readOidcOptions, withOidcEntry } from './oidc-entry'
+import type { SoloStore } from '@tetrio-selfhost/compatible-api/solo'
+import { openDatabase } from './database'
 
 export { createApi } from '@tetrio-selfhost/compatible-api/api'
 export {
@@ -29,7 +35,7 @@ const help = `tetrio-selfhost (experimental; requires Bun)
 
   bun run web:dev [--port 3000] [--local-backend ORIGIN] [--dir .tetrio-selfhost] [--no-on-demand-assets] [--allow-origin https://tunnel-host.example]
 
---dir sets the cache parent. --local-backend selects the loopback origin.
+--dir sets the data directory for the database and asset cache. --local-backend selects the loopback origin.
 --allow-origin trusts an additional browser origin.
 --no-on-demand-assets disables server-side fetching of missing assets. It does not
 isolate the client from the network.
@@ -105,16 +111,25 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(help)
     return
   }
-  startServer(undefined, port, true, {
-    hostname: process.env.TETRIO_SELFHOST_HOST,
-    oidc: readOidcOptions(process.env),
-    localOrigin: origin,
-    experimentalBotBoard: new URL(origin).hostname === '127.0.0.1',
-    experimentalZenithStandardMods: true,
-    onDemandAssets,
-    onDemandCacheDir: resolve(dir, 'frontend-cache'),
-    allowedOrigins,
-  })
+  const oidc = readOidcOptions(process.env)
+  const database = openDatabase(resolve(dir, 'selfhost.sqlite'))
+  try {
+    startServer(undefined, port, true, {
+      hostname: process.env.TETRIO_SELFHOST_HOST,
+      oidc: oidc && { ...oidc, store: database.oidc },
+      localOrigin: origin,
+      experimentalBotBoard: new URL(origin).hostname === '127.0.0.1',
+      experimentalZenithStandardMods: true,
+      onDemandAssets,
+      onDemandCacheDir: resolve(dir, 'frontend-cache'),
+      allowedOrigins,
+      roomStore: database.rooms,
+      soloStore: database.solo,
+    })
+  } catch (error) {
+    database.close()
+    throw error
+  }
   console.log(`Local experimental server: ${origin}`)
   if (allowedOrigins.length > 0)
     console.warn(`Trusted extra browser origins: ${allowedOrigins.join(', ')}`)
@@ -124,6 +139,8 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 export interface ServerOptions {
+  roomStore?: RoomStore
+  soloStore?: SoloStore
   hostname?: string
   oidc?: OidcOptions
   /**
@@ -307,6 +324,7 @@ export function startServer(
   const api = createCompatibleApi({
     ribbonEndpoint: '/ribbon/local',
     oidc: options.oidc,
+    soloStore: options.soloStore,
     publicRooms: () => ribbon.publicRooms(),
     getClientVersion: frontend.getClientVersion,
     experimentalZenithNohold: !!options.experimentalZenithNohold,
@@ -325,7 +343,9 @@ export function startServer(
   app.use('/api/*', api.middleware)
   app.route('/', frontend)
   const ribbon = createRibbonServer({
+    roomStore: options.roomStore,
     experimentalGameSetup,
+    sharedQuickPlay: true,
     experimentalSelfReportedAttacks: experimentalGameSetup,
     experimentalZenithNohold: !!options.experimentalZenithNohold,
     experimentalZenithGravity: !!options.experimentalZenithGravity,

@@ -77,7 +77,7 @@ try {
 
 Use `startQuickPlay({ mods, tutorial })` to select modifiers or enable the native tutorial option. The local server accepts any combination of `nohold`, `gravity`, `messy`, `volatile`, `doublehole`, and `allspin`. Use `startQuickPlay()` again after a run ends.
 
-`snapshot().zenith` returns your live altitude, floor, rank, peak rank, and bonus. `status().quickPlay` returns the local scoreboard and the virtual rival's reconstructed board once its replay arrives. The rival follows a recording with its original rules. Runs produce local replays and remain `submitted: false`. The local backend supports one active Quick Play run at a time.
+`snapshot().zenith` returns your live altitude, floor, rank, peak rank, and bonus. `status().quickPlay` returns the local scoreboard and the virtual rival's reconstructed board once its replay arrives. The rival follows a recording with its original rules. Runs produce local replays and remain `submitted: false`. The web server starts one shared Quick Play round for the players in the lobby, with one virtual rival. The first START selects the round’s mods. Players who arrive during a round can join the next one. The final human departure or game over ends the round.
 
 ### JSON-RPC over stdio
 
@@ -132,7 +132,11 @@ bun install
 bun run web:dev
 ```
 
-Open `http://127.0.0.1:3000`. The web app fetches public HTML, JavaScript, and supported static assets from the upstream origin on first request. The proxy caches them in memory and under `.tetrio-selfhost/frontend-cache`, and applies JavaScript patches when serving them. Set `--dir PATH` to choose a different cache parent or `--no-on-demand-assets` to serve using only the populated cache.
+Open `http://127.0.0.1:3000`. The web app fetches public HTML, JavaScript, and supported static assets from the upstream origin on first request. The proxy caches them in memory and under `.tetrio-selfhost/frontend-cache`, and applies JavaScript patches when serving them. Use `--dir PATH` to set the data directory for the asset cache and SQLite database. Use `--no-on-demand-assets` to serve using only the populated cache.
+
+The server CLI stores custom room IDs, visibility, and settings in `.tetrio-selfhost/selfhost.sqlite` using Drizzle and Bun SQLite. Saved rooms survive when all players leave and across server restarts. Join by room ID to reopen a saved room. The first player to join becomes host, and the server starts a fresh lobby. In Docker, mount a volume at `/app/.tetrio-selfhost` to keep the database when replacing the container.
+
+When signed in through OIDC, ZEN saves your board, level, progress, and score. Your 40 Lines and Blitz submissions appear in your personal records, and your best results are loaded when you sign in. Scores are client-reported, and the server keeps replays private to their owners. Sign in with the same OIDC account to access your saves after a restart. Guest play uses the client's local behavior.
 
 Use `bun run web:dev --local-backend http://localhost:4100` to set the loopback host and port used in patched client URLs. An explicit `--port` must match the port in `--local-backend`. The board observer is enabled when the backend host is `127.0.0.1`. The standalone server can also be built with `bun run build` and run with `bun dist/index.mjs`.
 
@@ -167,11 +171,12 @@ the provider requires it. The issuer uses HTTPS. The callback uses HTTPS for
 public deployments and can use HTTP on loopback. For a TLS-terminating tunnel,
 use its public callback URL and pass the same public origin with `--allow-origin`.
 
-When configured, the welcome form sends the email as the provider's `login_hint`.
+When configured, the welcome screen offers **Login with OIDC**. The backend
+requires OIDC sign-in for players and disables guest and password sign-in and fixture tokens.
 After sign-in, the provider's issuer and subject identify the local player.
-Accounts and game sessions are stored in memory and reset on restart.
-The email hint is for pre-filling the provider's sign-in form. The provider
-determines which account is authenticated.
+The web app saves OIDC accounts and game sessions in its SQLite database.
+Sessions survive a server restart when it uses the same database and OIDC configuration.
+The standalone middleware keeps sessions in memory unless an OIDC store is provided.
 
 To configure the backend independently of `apps/web`, pass `oidc` in the
 `createCompatibleApi` middleware options:
@@ -189,8 +194,8 @@ const api = createCompatibleApi({
 app.use('/api/*', api.middleware)
 ```
 
-The middleware accepts `POST /api/oidc/start` with JSON `{ "email": "..." }`.
-Navigate to the returned `authorizationUrl` in the same browser. The callback
+The middleware accepts `POST /api/oidc/start` with a JSON object. The optional
+`email` field pre-fills the provider’s sign-in form. Navigate to the returned `authorizationUrl` in the same browser. The callback
 sets up the bundled client's session and returns to `/`.
 
 ## Mock API
@@ -201,7 +206,7 @@ The HTTP API implements a small subset of the game API and Channel API, includin
 
 Requests to exactly `/api` or below `/api/` carry a narrow advisory browser-origin guard: when an HTTP `Origin` header is present, it must exactly equal the request URL origin (same-origin, so the same-port local frontend passes on any loopback hostname such as `127.0.0.1` or `localhost`), otherwise the server returns a static `403` before any body decode, with no CORS headers, cookies, or echoed origin/body. Requests without `Origin` (non-browser bots, same as the existing WebSocket rule) still proceed. This only blunts simple cross-origin browser writes such as a `text/plain` JSON `anonymousJoin` that would otherwise create fixture accounts; it is not authentication and promises no DNS-rebinding immunity for arbitrary non-browsers (which can spoof or omit headers), no network isolation, and no full CSRF protection. The Ribbon WebSocket upgrade applies the equivalent same-origin host check (the upgrade URL uses a `ws(s)` scheme while `Origin` carries the `http(s)` page origin, so hostname plus port are compared); non-API asset routes keep their existing behavior. A disconnected anonymous-browser trial of this guard received HTTP 200 from `anonymousJoin` and reached the home screen; its network event did not establish whether an Origin header was present on the wire.
 
-`/api/rooms/` lists only public rooms created in this local process; `/api/rooms/menu` counts those rooms, while quickplay and royale counts remain zero fixtures. Listing fields are limited to those consumed by the bundled snapshot; room names and rank/access defaults are mock values, not a complete or verified upstream schema. Private rooms are excluded, and room data is not persistent. Public listing is not access control: private rooms can still be joined by their room ID. No official authentication or live server data is used.
+`/api/rooms/` lists public custom rooms with connected members; `/api/rooms/menu` counts those rooms, while quickplay and royale counts remain zero fixtures. Listing fields are limited to those consumed by the bundled snapshot; room names and rank/access defaults are mock values, not a complete or verified upstream schema. Private rooms and empty saved rooms are excluded. Public listing is not access control: private rooms can still be joined by their room ID. No official authentication or live server data is used.
 
 The experimental Ribbon WebSocket (`/ribbon/local`) implements a subset of framing, handshake, authorization, ping, rooms, player/spectator bracket switching, chat, mock match start/abort, and room-scoped replay relay. Replay command 62 is forwarded as opaque MessagePack so self-contained NetCodec extension bytes are preserved; references to per-connection MessagePack structures may not be decodable by other clients. Commands 65 and 67 use a mock client-to-client relay with `{gameid, data}` envelopes; this does not establish official routing semantics or authoritative outcomes. It does **not** implement complete replay decoding, authoritative game simulation, complete client payload shapes, session recovery, complete bot API, or all TETR.IO APIs. Wire and gameplay compatibility with the current official client is not established. The environment signature is a placeholder. Some endpoints deliberately return 404 rather than pretending to implement missing functionality.
 

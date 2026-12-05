@@ -1,7 +1,11 @@
 import { expect, test } from 'bun:test'
 import { Hono } from 'hono'
 import { createApi } from '@tetrio-selfhost/compatible-api/api'
-import { connectHeadlessRoom, loadHeadlessEngine, type HeadlessInput } from '@tetrio-selfhost/headless'
+import {
+  connectHeadlessRoom,
+  loadHeadlessEngine,
+  type HeadlessInput,
+} from '@tetrio-selfhost/headless'
 import { createRibbonServer, type RibbonSocketData } from '@tetrio-selfhost/compatible-api/ribbon'
 
 const snapshotPath = process.env.TETRIO_HEADLESS_SNAPSHOT ?? '.tetrio-selfhost/client.json'
@@ -19,6 +23,7 @@ nativeTest(
     const ribbon = createRibbonServer({
       authenticate: (token) => api.findUserByToken(token) ?? null,
       experimentalGameSetup: true,
+      sharedQuickPlay: true,
       experimentalZenithStandardMods: true,
       qpRivalDelayScale: 0,
     })
@@ -71,7 +76,27 @@ nativeTest(
       }
       expect(room.status()).toMatchObject({ phase: 'ended', outcome: 'topout' })
       expect(room.snapshot().gameoverReason).toBe('topout')
-      expect((await room.startQuickPlay()).gameId).toBeGreaterThan(second.gameId!)
+      const peer = await connectHeadlessRoom(engine, { roomId: 'X-QP', port: server.port! })
+      try {
+        const shared = await room.startQuickPlay()
+        expect(shared.gameId).toBeGreaterThan(second.gameId!)
+        for (
+          let attempt = 0;
+          attempt < 100 && !peer.status().quickPlay?.scoreboard.length;
+          attempt++
+        ) {
+          await Bun.sleep(10)
+        }
+        expect(peer.status().phase).toBe('playing')
+        expect(peer.status().gameId).not.toBe(shared.gameId)
+        expect(peer.status().quickPlay?.rival?.gameId).toBe(room.status().quickPlay?.rival?.gameId)
+        expect(peer.status().quickPlay?.scoreboard).toHaveLength(3)
+        expect(room.status().quickPlay?.scoreboard).toEqual(peer.status().quickPlay?.scoreboard)
+        room.forfeit()
+        expect(peer.advance(1, drop).piecesPlaced).toBe(1)
+      } finally {
+        peer.close()
+      }
     } finally {
       room.close()
       server.stop(true)

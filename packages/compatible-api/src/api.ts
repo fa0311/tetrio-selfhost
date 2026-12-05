@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { Packr, unpack } from 'msgpackr'
 import { registerOidcRoutes, type OidcOptions } from './oidc'
 import type { PublicRoomListing } from './ribbon'
+import { parseSolo, parseZen, type SoloRecord, type SoloStore } from './solo'
 
 /** Local fixtures only. Tokens and passwords must never be real TETR.IO credentials. */
 export interface MockUser {
@@ -19,6 +20,7 @@ export interface ApiOptions {
   publicRooms?: () => readonly PublicRoomListing[]
   users?: readonly MockUser[]
   oidc?: OidcOptions
+  soloStore?: SoloStore
   /** IDs for the bundled client; override together when serving another snapshot. */
   clientVersion?: { buildId?: string; commitId?: string; serverCycle?: string }
   getClientVersion?: () => ApiOptions['clientVersion']
@@ -49,21 +51,18 @@ export interface ApiOptions {
  * api.findUserByToken(token) shares fixture and anonymous users with Ribbon.
  * The same router may be mounted separately for a minimal TETRA CHANNEL API,
  * but the two upstream APIs have overlapping paths and different user shapes.
- * Accounts and sessions live in memory. OIDC is available through options.oidc.
+ * Accounts and sessions live in memory unless an OIDC store is configured.
  * References: https://tetr.io/about/api/ and
  * https://github.com/lemoncove/tetrio-bot-docs/blob/master/users-me_API_endpoint.md
  */
 export function createApi(options: ApiOptions) {
   const app = new Hono()
-  const users = [...(options.users ?? [])]
+  const users = options.oidc ? [] : [...(options.users ?? [])]
   const theorypack = 'application/vnd.osk.theorypack'
   // Tetrio-tui uses default Unpackr, which decodes MessagePack maps as Map;
   // Packr's record encoding preserves ordinary objects for that client.
   const packr = new Packr()
-  // Bounded body reader for the two small auth endpoints only. Unbounded
-  // request.json()/arrayBuffer() would let clients consume huge memory
-  // before tiny username/password validation, so bytes and read counts are
-  // capped before any decode or state mutation.
+  // Bound bytes and chunk count before decoding client input.
   const MAX_AUTH_BODY_BYTES = 64 * 1024
   const MAX_AUTH_BODY_CHUNKS = 65536
   class BodyTooLargeError extends Error {}
@@ -75,13 +74,16 @@ export function createApi(options: ApiOptions) {
       // ignore cancel errors
     }
   }
-  const readBoundedBytes = async (request: Request): Promise<Uint8Array> => {
+  const readBoundedBytes = async (
+    request: Request,
+    maxBytes = MAX_AUTH_BODY_BYTES,
+  ): Promise<Uint8Array> => {
     // Content-Length is only an optimization: reject an obviously large
     // declaration without reading, but never trust a small or missing value.
     const lengthHeader = request.headers.get('content-length')
     if (lengthHeader !== null) {
       const declared = Number(lengthHeader.trim())
-      if (Number.isFinite(declared) && declared > MAX_AUTH_BODY_BYTES) {
+      if (Number.isFinite(declared) && declared > maxBytes) {
         try {
           const pending = request.body?.cancel()
           if (pending) void pending.catch(() => {})
@@ -159,10 +161,10 @@ export function createApi(options: ApiOptions) {
     }
     return out
   }
-  const readBody = async (request: Request): Promise<unknown> => {
+  const readBody = async (request: Request, maxBytes?: number): Promise<unknown> => {
     const isTheorypack =
       request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() === theorypack
-    const bytes = await readBoundedBytes(request)
+    const bytes = await readBoundedBytes(request, maxBytes)
     if (request.signal.aborted) throw new Error('unreadable body')
     if (bytes.byteLength === 0) throw new Error('empty body')
     if (isTheorypack) return unpack(bytes)
@@ -184,19 +186,19 @@ export function createApi(options: ApiOptions) {
       c.res = new Response(new Uint8Array(packr.pack(body)), { status: c.res.status, headers })
     }
   })
-  if (options.oidc) {
-    registerOidcRoutes(
-      app,
-      options.oidc,
-      async (request, form) => {
-        if (!form) return readBody(request)
-        const bytes = await readBoundedBytes(request)
-        const fields = new URLSearchParams(new TextDecoder().decode(bytes))
-        return { email: fields.get('email') }
-      },
-      users,
-    )
-  }
+  const findUserByToken = options.oidc
+    ? registerOidcRoutes(
+        app,
+        options.oidc,
+        async (request, form) => {
+          if (!form) return readBody(request)
+          const bytes = await readBoundedBytes(request)
+          const fields = new URLSearchParams(new TextDecoder().decode(bytes))
+          return { email: fields.get('email') }
+        },
+        users,
+      )
+    : (token: string) => users.find((user) => user.token === token)
   const byName = (name: string) =>
     users.find((u) => u.username.toLowerCase() === name.toLowerCase() || u.id === name)
   const publicUser = (u: MockUser) => ({
@@ -220,7 +222,7 @@ export function createApi(options: ApiOptions) {
   })
   const authorized = (header: string | undefined) => {
     const match = /^Bearer\s+(.+)$/i.exec(header ?? '')
-    return match && users.find((u) => u.token === match[1])
+    return match && findUserByToken(match[1])
   }
 
   // Only public local rooms are provided by Ribbon. Matchmaking statistics
@@ -266,7 +268,75 @@ export function createApi(options: ApiOptions) {
     error: { msg },
     errors: [{ msg }],
   })
+  const recordView = (record: SoloRecord, user: MockUser) => ({
+    _id: record.id,
+    replayid: record.id,
+    ts: record.ts,
+    gamemode: record.mode,
+    user: {
+      _id: user.id,
+      username: user.username.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`),
+      flags: 0,
+      country: null,
+    },
+    results: record.results,
+  })
+  const replayView = (record: SoloRecord, user: MockUser, replay: unknown) => ({
+    id: record.id,
+    version: 1,
+    gamemode: record.mode,
+    ts: record.ts,
+    users: [{ id: user.id, username: user.username }],
+    replay,
+  })
+  const solo = options.soloStore
+  if (solo) {
+    app.post('/games/anchor', (c) => {
+      const user = authorized(c.req.header('authorization'))
+      if (!user || user.role !== 'user') return c.json(fail('Invalid token'), 401)
+      return c.json({ success: true })
+    })
+    app.post('/games/zen', async (c) => {
+      const user = authorized(c.req.header('authorization'))
+      if (!user || user.role !== 'user') return c.json(fail('Invalid token'), 401)
+      const body = await readBody(c.req.raw).catch(() => undefined)
+      const progress = parseZen(body)
+      if (!progress) return c.json(fail('Invalid ZEN progress'), 400)
+      solo.saveZen(user.id, progress)
+      return c.json({ success: true, xp: 0 })
+    })
+    app.post('/games/submit', async (c) => {
+      const user = authorized(c.req.header('authorization'))
+      if (!user || user.role !== 'user') return c.json(fail('Invalid token'), 401)
+      let body: unknown
+      try {
+        body = await readBody(c.req.raw, 2 * 1024 * 1024)
+      } catch (error) {
+        if (error instanceof BodyTooLargeError) return c.json(fail('Request body too large'), 413)
+        return c.json(fail('Invalid request body'), 400)
+      }
+      const submission = parseSolo(user.id, body)
+      if (!submission) return c.json(fail('Invalid solo result'), 400)
+      const { replay } = submission
+      const record = solo.saveRecord(user.id, submission.record, replay)
+      const best = solo.best(user.id, record.mode)
+      return c.json({
+        success: true,
+        xp: 0,
+        ranks: { user: best?.id === record.id ? 1 : -1, local: -1, global: -1 },
+        record: { ...recordView(record, user), replay: replayView(record, user, replay) },
+      })
+    })
+    app.get('/games/:id', (c) => {
+      const user = authorized(c.req.header('authorization'))
+      if (!user || user.role !== 'user') return c.json(fail('Invalid token'), 401)
+      const saved = solo.replay(user.id, c.req.param('id'))
+      if (!saved) return c.json(fail('Replay not found'), 404)
+      return c.json({ success: true, game: replayView(saved.record, user, saved.replay) })
+    })
+  }
   app.post('/users/authenticate', async (c) => {
+    if (options.oidc) return c.json(fail('Sign in with OIDC'), 403)
     let body: unknown
     try {
       body = await readBody(c.req.raw)
@@ -288,6 +358,7 @@ export function createApi(options: ApiOptions) {
     return c.json({ success: true, token: user.token, userid: user.id })
   })
   app.post('/users/anonymousJoin', async (c) => {
+    if (options.oidc) return c.json(fail('Sign in with OIDC'), 403)
     let body: unknown
     try {
       body = await readBody(c.req.raw)
@@ -344,6 +415,9 @@ export function createApi(options: ApiOptions) {
   app.get('/users/me', (c) => {
     const user = authorized(c.req.header('authorization'))
     if (!user) return c.json(fail('Invalid token'), 401)
+    const zen = user.role === 'user' ? solo?.zen(user.id) : undefined
+    const sprint = user.role === 'user' ? solo?.best(user.id, '40l') : undefined
+    const blitz = user.role === 'user' ? solo?.best(user.id, 'blitz') : undefined
     return c.json({
       success: true,
       // Snapshot client startup consumes these fields in addition to the bot-docs identity.
@@ -360,7 +434,11 @@ export function createApi(options: ApiOptions) {
         thanked: false,
         bannedstatus: 'ok',
         banlist: [],
-        records: {},
+        ...(zen && { zen }),
+        records: {
+          ...(sprint && { '40l': recordView(sprint, user) }),
+          ...(blitz && { blitz: recordView(blitz, user) }),
+        },
         zenith: {
           floor:
             options.experimentalZenithStandardMods === true
@@ -425,12 +503,12 @@ export function createApi(options: ApiOptions) {
   // Solo and channel lists evidenced by the snapshot: loadRecords filters
   // (await xn.get("/api/records/me")).records and reads .records from
   // friends/leaderboard responses, while loadAchievements maps s.achievements
-  // and formats s.ar. Empty fixtures render NO RECORDS instead of error
-  // popups. No live records or achievements.
+  // and formats s.ar. Personal records are local to this server.
   app.get('/records/me', (c) => {
-    if (!authorized(c.req.header('authorization')))
-      return c.json({ success: false, errors: [{ msg: 'Invalid token' }] }, 401)
-    return c.json({ success: true, records: [] })
+    const user = authorized(c.req.header('authorization'))
+    if (!user) return c.json({ success: false, errors: [{ msg: 'Invalid token' }] }, 401)
+    const records = user.role === 'user' ? (solo?.recent(user.id) ?? []) : []
+    return c.json({ success: true, records: records.map((record) => recordView(record, user)) })
   })
   app.get('/records/leaderboard/:scope', (c) => c.json({ success: true, records: [] }))
   app.get('/records/friends/:mode', (c) => c.json({ success: true, records: [] }))
@@ -462,6 +540,6 @@ export function createApi(options: ApiOptions) {
     c.json({ success: false, error: { message: 'Mock endpoint not implemented' } }, 404),
   )
   return Object.assign(app, {
-    findUserByToken: (token: string) => users.find((user) => user.token === token),
+    findUserByToken,
   })
 }

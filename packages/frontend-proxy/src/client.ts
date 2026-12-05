@@ -347,11 +347,10 @@ export function patchInviteLinkOrigin(source: string): {
 /**
  * Experimental local-only Quick Play results fallback for selfhost practice UI.
  * Replaces only the `new Promise(...)` expression awaited in
- * the known Zenith result handler (`er(e,t)` or the 20261129 `ir(e,t)`)
+ * the known Zenith result handler (`er(e,t)`, `ir(e,t)`, or `tr(e,t)`)
  * with a local-only fallback that reuses the real local `e.replay.results`
- * when `game.submit` is unavailable. The fallback only runs on
- * `location.hostname === "127.0.0.1"` for zenith games and reports
- * `submitted:false`, so it never leaves the browser.
+ * when `game.submit` is unavailable. The self-hosted client reports
+ * `submitted:false` for Zenith games, including on custom domains.
  * Returns the original source with `applied:false` when the target is
  * missing, ambiguous, or unparsable; no other text is modified.
  */
@@ -363,7 +362,7 @@ export function patchQuickPlayResultFallback(source: string): {
   const TARGET_AWAIT = 'await new Promise((e=>{t._submitResolve=e}))'
   const TARGET_NEW = 'new Promise((e=>{t._submitResolve=e}))'
   const REPLACEMENT_NEW =
-    'new Promise((resolve=>{t._submitResolve=resolve;if(location.hostname==="127.0.0.1"&&e?.options?.zenith===true)setTimeout(()=>{if(t._submitResolve!==resolve)return;const x=e.replay?.results;if(x?.stats&&x?.aggregatestats)t.HasSubmitted({xp:0,ranks:null,ally:null,submitted:false,record:{gamemode:"zenith",results:x,extras:{zenith:{mods:e.options.zenith_mods??[],peakPos:0,finalPos:0}}}})},1000)}))'
+    'new Promise((resolve=>{t._submitResolve=resolve;if(location.hostname!=="tetr.io"&&e?.options?.zenith===true)setTimeout(()=>{if(t._submitResolve!==resolve)return;const x=e.replay?.results;if(x?.stats&&x?.aggregatestats)t.HasSubmitted({xp:0,ranks:null,ally:null,submitted:false,record:{gamemode:"zenith",results:x,extras:{zenith:{mods:e.options.zenith_mods??[],peakPos:0,finalPos:0}}}})},1000)}))'
   let program: unknown
   try {
     const parsed = parseSync('client.js', source)
@@ -395,7 +394,7 @@ export function patchQuickPlayResultFallback(source: string): {
     ) {
       const name = (node.id as AstNode).name
       if (name === 'er') legacyHandlers.push(node)
-      if (name === 'ir') renamedHandlers.push(node)
+      if (name === 'ir' || name === 'tr') renamedHandlers.push(node)
     }
     for (const child of Object.values(node)) visitFunctions(child, seen)
   }
@@ -405,9 +404,12 @@ export function patchQuickPlayResultFallback(source: string): {
   const handler = handlers[0]
   if (typeof handler.start !== 'number' || typeof handler.end !== 'number') return unchanged
   if (!legacyHandlers.length) {
+    const name = (handler.id as AstNode).name
+    const transition = name === 'tr' ? 'er' : 'sr'
+    const stats = name === 'tr' ? 'Js' : 'ni'
     const zenithPrefix =
-      'async function ir(e,t){sr.TRANSITION_LOCK=!0,document.body.classList.add("multiplextransitionlock"),t._Refresh();' +
-      `const n=Date.now(),s=${TARGET_AWAIT};s.stats&&ni.setZenithStats(s.stats),t.lastZenith=s,`
+      `async function ${name}(e,t){${transition}.TRANSITION_LOCK=!0,document.body.classList.add("multiplextransitionlock"),t._Refresh();` +
+      `const n=Date.now(),s=${TARGET_AWAIT};s.stats&&${stats}.setZenithStats(s.stats),t.lastZenith=s,`
     if (!source.startsWith(zenithPrefix, handler.start)) return unchanged
   }
   const unwrap = (node: AstNode): AstNode => {
