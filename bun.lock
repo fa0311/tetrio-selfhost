@@ -10,9 +10,68 @@
         "oxc-parser": "^0.95.0",
       },
       "devDependencies": {
+        "@tetrio-selfhost/board-planner": "workspace:*",
+        "@tetrio-selfhost/browser-tools": "workspace:*",
+        "@tetrio-selfhost/headless": "workspace:*",
         "@types/bun": "latest",
         "typescript": "^5.9.0",
         "vite-plus": "latest",
+      },
+    },
+    "apps/browser-tools": {
+      "name": "@tetrio-selfhost/browser-tools",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tetrio-selfhost/board-planner": "workspace:*",
+      },
+    },
+    "apps/headless-rpc": {
+      "name": "@tetrio-selfhost/headless-rpc",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tetrio-selfhost/compatible-api": "workspace:*",
+        "@tetrio-selfhost/headless": "workspace:*",
+      },
+    },
+    "apps/web": {
+      "name": "@tetrio-selfhost/web",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tetrio-selfhost/compatible-api": "workspace:*",
+        "@tetrio-selfhost/frontend-proxy": "workspace:*",
+        "hono": "^4.10.0",
+        "msgpackr": "^1.11.5",
+      },
+      "devDependencies": {
+        "@tetrio-selfhost/headless": "workspace:*",
+        "oxc-parser": "^0.95.0",
+      },
+    },
+    "packages/board-planner": {
+      "name": "@tetrio-selfhost/board-planner",
+      "version": "0.1.0",
+    },
+    "packages/compatible-api": {
+      "name": "@tetrio-selfhost/compatible-api",
+      "version": "0.1.0",
+      "dependencies": {
+        "hono": "^4.10.0",
+        "msgpackr": "^1.11.5",
+      },
+    },
+    "packages/frontend-proxy": {
+      "name": "@tetrio-selfhost/frontend-proxy",
+      "version": "0.1.0",
+      "dependencies": {
+        "hono": "^4.10.0",
+        "oxc-parser": "^0.95.0",
+      },
+    },
+    "packages/headless": {
+      "name": "@tetrio-selfhost/headless",
+      "version": "0.1.0",
+      "dependencies": {
+        "@tetrio-selfhost/compatible-api": "workspace:*",
       },
     },
   },
@@ -214,6 +273,20 @@
     "@testing-library/dom": ["@testing-library/dom@10.4.2", "", { "dependencies": { "@babel/code-frame": "^7.10.4", "@babel/runtime": "^7.12.5", "@types/aria-query": "^5.0.1", "aria-query": "5.3.0", "dom-accessibility-api": "^0.5.9", "lz-string": "^1.5.0", "picocolors": "1.1.1", "pretty-format": "^27.0.2" } }, "sha512-yzr2S9HyAIdhz2/6qHgbs665Q7PKVcDF05vsOlHPxG1mo36gKVesdYVeDLnXgfjJ03CrKRk08knc6+E/9m8v2Q=="],
 
     "@testing-library/user-event": ["@testing-library/user-event@14.6.10", "", { "peerDependencies": { "@testing-library/dom": ">=7.21.4" } }, "sha512-tA4stGNp3mLGOGO+lh87UA56Tz4c8NVGBSkyIF58O+W/bs2Re9BCI9xihnL70+DsThncFznE0skS88SM1D2hyg=="],
+
+    "@tetrio-selfhost/board-planner": ["@tetrio-selfhost/board-planner@workspace:packages/board-planner"],
+
+    "@tetrio-selfhost/browser-tools": ["@tetrio-selfhost/browser-tools@workspace:apps/browser-tools"],
+
+    "@tetrio-selfhost/compatible-api": ["@tetrio-selfhost/compatible-api@workspace:packages/compatible-api"],
+
+    "@tetrio-selfhost/frontend-proxy": ["@tetrio-selfhost/frontend-proxy@workspace:packages/frontend-proxy"],
+
+    "@tetrio-selfhost/headless": ["@tetrio-selfhost/headless@workspace:packages/headless"],
+
+    "@tetrio-selfhost/headless-rpc": ["@tetrio-selfhost/headless-rpc@workspace:apps/headless-rpc"],
+
+    "@tetrio-selfhost/web": ["@tetrio-selfhost/web@workspace:apps/web"],
 
     "@tybys/wasm-util": ["@tybys/wasm-util@0.10.4", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-W3c4gRigFS0T/Ma4qIYF3GDAc5AQdHb1yL5znJT1Zv1YaD9Kitx656wBjvr19qbiosmZT8lWDM5BEMynUqX65A=="],
 

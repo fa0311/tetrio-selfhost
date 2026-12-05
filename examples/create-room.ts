@@ -6,7 +6,7 @@
 //
 // PORT defaults to 3000. Rooms default to private so they stay out of the
 // public listing; pass `public` to list the room under /api/rooms/.
-import { decodeRibbonPacket, encodeRibbonCommand } from '../src/ribbon'
+import { decodeRibbonPacket, encodeRibbonCommand } from '../packages/compatible-api/src/ribbon'
 import {
   authenticateLocalBot,
   createSequence,

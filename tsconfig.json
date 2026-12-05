@@ -8,5 +8,5 @@
     "types": ["bun"],
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "examples/**/*.ts", "vite.config.ts"]
+  "include": ["apps/**/*.ts", "packages/**/*.ts", "examples/**/*.ts", "vite.config.ts"]
 }

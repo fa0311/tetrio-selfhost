@@ -7,6 +7,10 @@
     "tetrio-headless-rpc": "./dist/headless-rpc-cli.mjs",
     "tetrio-selfhost": "./dist/index.mjs"
   },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "files": [
     "dist",
     "README.md"
@@ -26,7 +30,13 @@
     }
   },
   "scripts": {
-    "dev": "bun src/index.ts",
+    "web:dev": "bun apps/web/src/index.ts",
+    "headless:rpc": "bun apps/headless-rpc/src/headless-rpc-cli.ts",
+    "browser:bot": "bun apps/browser-tools/src/index.ts bot",
+    "browser:observe-board": "bun apps/browser-tools/src/index.ts observe-board",
+    "browser:play-l": "bun apps/browser-tools/src/index.ts play-l",
+    "browser:play-initial": "bun apps/browser-tools/src/index.ts play-initial",
+    "browser:bot-board": "bun apps/browser-tools/src/index.ts bot-board",
     "build": "vp pack",
     "check": "vp check",
     "format": "vp fmt . --write",
@@ -39,6 +49,9 @@
     "oxc-parser": "^0.95.0"
   },
   "devDependencies": {
+    "@tetrio-selfhost/board-planner": "workspace:*",
+    "@tetrio-selfhost/browser-tools": "workspace:*",
+    "@tetrio-selfhost/headless": "workspace:*",
     "@types/bun": "latest",
     "typescript": "^5.9.0",
     "vite-plus": "latest"

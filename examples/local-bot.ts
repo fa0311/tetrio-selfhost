@@ -35,7 +35,7 @@ export function fail(message: string): never {
 }
 
 function connectionHint(port: number): string {
-  return `Is the local mock server running? Start it with: bun run dev serve --port ${port}`
+  return `Is the local mock server running? Start it with: bun run web:dev --port ${port}`
 }
 
 /** Authenticate the insecure local fixture bot over loopback HTTP. */

@@ -5,7 +5,7 @@
 //   bun examples/join-room.ts ROOM [PORT]
 //
 // ROOM is the 4-letter room id printed by create-room.ts. PORT defaults to 3000.
-import { decodeRibbonPacket, encodeRibbonCommand } from '../src/ribbon'
+import { decodeRibbonPacket, encodeRibbonCommand } from '../packages/compatible-api/src/ribbon'
 import {
   authenticateLocalBot,
   createSequence,

@@ -1,0 +1,10 @@
+{
+  "name": "@tetrio-selfhost/board-planner",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/bot-post-clear-planner.ts",
+    "./*": "./src/*.ts"
+  }
+}

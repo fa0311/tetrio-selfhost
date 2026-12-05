@@ -1,0 +1,14 @@
+{
+  "name": "@tetrio-selfhost/frontend-proxy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "hono": "^4.10.0",
+    "oxc-parser": "^0.95.0"
+  }
+}

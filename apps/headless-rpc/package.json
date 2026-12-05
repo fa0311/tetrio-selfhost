@@ -1,0 +1,14 @@
+{
+  "name": "@tetrio-selfhost/headless-rpc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/headless-rpc-cli.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@tetrio-selfhost/compatible-api": "workspace:*",
+    "@tetrio-selfhost/headless": "workspace:*"
+  }
+}

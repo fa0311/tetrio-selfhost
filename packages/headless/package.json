@@ -1,0 +1,13 @@
+{
+  "name": "@tetrio-selfhost/headless",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/headless.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@tetrio-selfhost/compatible-api": "workspace:*"
+  }
+}

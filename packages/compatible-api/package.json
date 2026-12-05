@@ -1,0 +1,14 @@
+{
+  "name": "@tetrio-selfhost/compatible-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "hono": "^4.10.0",
+    "msgpackr": "^1.11.5"
+  }
+}

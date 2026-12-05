@@ -1,5 +1,5 @@
-import { planEstimatedPostClearPiece } from '../src/bot-post-clear-planner'
-import { loadHeadlessEngine, type HeadlessKey } from '../src/headless'
+import { planEstimatedPostClearPiece } from '@tetrio-selfhost/board-planner/bot-post-clear-planner'
+import { loadHeadlessEngine, type HeadlessKey } from '@tetrio-selfhost/headless'
 
 const [path, rawSeed = '1', rawTurns = '100'] = process.argv.slice(2)
 const maxTurns = Number(rawTurns)

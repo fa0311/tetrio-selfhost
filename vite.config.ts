@@ -3,8 +3,14 @@ import { defineConfig } from 'vite-plus'
 export default defineConfig({
   fmt: { semi: false, singleQuote: true },
   pack: {
-    entry: ['src/index.ts', 'src/headless.ts', 'src/headless-rpc-cli.ts'],
-    dts: true,
+    entry: {
+      index: 'apps/web/src/index.ts',
+      headless: 'packages/headless/src/headless.ts',
+      'patch-worker': 'packages/frontend-proxy/src/patch-worker.ts',
+      'headless-rpc-cli': 'apps/headless-rpc/src/headless-rpc-cli.ts',
+    },
+    deps: { alwaysBundle: [/^@tetrio-selfhost\//] },
+    dts: { eager: true },
     format: ['esm'],
     sourcemap: true,
   },

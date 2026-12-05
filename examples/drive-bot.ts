@@ -12,10 +12,10 @@
  * error occurs. Use only a manually started sandbox. No browser, target,
  * or game is started by this script; --join-room may enter anonymously.
  */
-export type { BotOptions } from '../src/keyboard-bot'
-export { parseBotArgs, runBot } from '../src/keyboard-bot'
-import { parseBotArgs, runBot } from '../src/keyboard-bot'
-import type { BotOptions } from '../src/keyboard-bot'
+export type { BotOptions } from '@tetrio-selfhost/browser-tools/keyboard-bot'
+export { parseBotArgs, runBot } from '@tetrio-selfhost/browser-tools/keyboard-bot'
+import { parseBotArgs, runBot } from '@tetrio-selfhost/browser-tools/keyboard-bot'
+import type { BotOptions } from '@tetrio-selfhost/browser-tools/keyboard-bot'
 
 if (import.meta.main) {
   if (process.argv.length === 3 && process.argv[2] === '--help') {
