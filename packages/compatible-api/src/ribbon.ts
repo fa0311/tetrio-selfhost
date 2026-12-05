@@ -167,6 +167,8 @@ interface Room {
     /** Each pair remains eligible only until its first scope or scope stop. */
     early: Map<Connection, Set<Connection>>
     quickPlay?: {
+      /** Tower seed of the round; players who enter later climb the same tower. */
+      seed: number
       players: Map<Connection, QuickPlayPlayer>
       viewers: Set<Connection>
       history: Map<Connection, { bytes: number; packets: Uint8Array[] }>
@@ -741,6 +743,54 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       attack.targetReady.add(c)
     }
   }
+  /**
+   * Attach every live Quick Play board except the recipient's own, each
+   * followed by its retained replay prefix. Returns false once the round or
+   * the recipient's membership is gone.
+   */
+  function sendQuickPlayBoards(
+    c: Connection,
+    room: Room,
+    match: NonNullable<Room['match']>,
+    current: () => boolean,
+  ): boolean {
+    const qp = match.quickPlay
+    if (!qp) return false
+    const available = [...qp.players].filter(
+      ([member]) =>
+        member !== c &&
+        match.active.has(member) &&
+        (qp.history.get(member)?.bytes ?? 0) <= MAX_QP_REPLAY_HISTORY_BYTES,
+    )
+    for (const [member, player] of available) {
+      if (!current() || !room.members.has(c)) return false
+      if (!match.active.has(member) || !send(c, 63, { player })) continue
+      for (const payload of qp.history.get(member)?.packets ?? []) {
+        if (!current() || !room.members.has(c) || !match.active.has(member)) break
+        if (!sendReplay(c, payload)) break
+      }
+    }
+    return current() && room.members.has(c)
+  }
+  // The Quick Play roster changes during a round. Players whose target
+  // listener is running get the current opponents again, so a late entrant
+  // can be attacked and an eliminated player stops absorbing garbage.
+  function refreshAttackTargets(room: Room, match: NonNullable<Room['match']>) {
+    const attack = match.attack
+    if (!attack || !match.quickPlay) return
+    for (const member of [...attack.targetReady]) {
+      if (room.match !== match || !room.playing) return
+      if (!match.active.has(member) || !room.members.has(member)) continue
+      const targets = attackOpponents(room, member).map(([, id]) => id)
+      // An empty list is never sent: the last survivor keeps its stale
+      // target, and reports against it are dropped by attackOpponents.
+      if (!targets.length) continue
+      const id = attack.nextIgeId.get(member) ?? 1
+      if (!Number.isSafeInteger(id) || id < 1 || id > 16777215) continue
+      attack.nextIgeId.set(member, id + 1)
+      send(member, 64, { iges: [{ id, frame: 0, type: 'target', data: { targets } }] })
+    }
+  }
   function snapshot(room: Room) {
     const configured = room.system === 'qp' ? undefined : snapshotRoomConfig(room.roomConfig)
     return {
@@ -1028,6 +1078,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           )
         ) {
           if (qpRetired) guardedBroadcast(room, 61, { sb: [] }, current, viewers)
+          else refreshAttackTargets(room, departedMatch)
           guardedUpdate(room, current)
         }
       } else if (qpRetired) {
@@ -1230,20 +1281,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         !qp
       )
         return
-      const available = [...qp.players].filter(
-        ([member]) =>
-          match.active.has(member) &&
-          (qp.history.get(member)?.bytes ?? 0) <= MAX_QP_REPLAY_HISTORY_BYTES,
-      )
-      for (const [member, player] of available) {
-        if (!current() || !room.members.has(c)) return
-        if (!match.active.has(member) || !send(c, 63, { player })) continue
-        for (const payload of qp.history.get(member)?.packets ?? []) {
-          if (!current() || !room.members.has(c) || !match.active.has(member)) break
-          if (!sendReplay(c, payload)) break
-        }
-      }
-      if (current() && room.members.has(c)) qp.viewers.add(c)
+      if (sendQuickPlayBoards(c, room, match, current)) qp.viewers.add(c)
       return
     }
     // The replay stream already includes every attached board.
@@ -1352,77 +1390,6 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         !username.trim()
       )
         return fail(c, cmd, 'Cannot build experimental game setup for this player')
-      if (room.playing || room.match) {
-        // A reload can join before the old tab's close reaches Ribbon.
-        // Only a newer connection for the same player may replace that run.
-        const members = [...room.members]
-        const previous = members
-          .slice(0, members.indexOf(c))
-          .find((member) => member.user?.id === userid && room.match?.active.has(member))
-        if (!previous || c.bracket === 'spectator') return fail(c, cmd, 'Match already started')
-        if (
-          options.sharedQuickPlay &&
-          [...room.match!.active].some((member) => member !== previous && room.members.has(member))
-        )
-          return fail(c, cmd, 'Match already started')
-        leave(previous)
-        send(previous, 130, { success: true })
-        if (rooms.get(room.id) !== room || !room.members.has(c)) return
-        if (room.playing || room.match) return fail(c, cmd, 'Match already started')
-      }
-      if (c.bracket === 'spectator') return fail(c, cmd, 'Spectators cannot start practice')
-      // Per-live-room monotonic non-reused 13-bit game IDs, mirroring
-      // custom starts: one for the starter, one for the virtual rival.
-      // Validate input/user first; reject exhaustion before touching
-      // playing/match/send. Both IDs are reserved (burned) here, before
-      // building or sending, so builder and send failures never reuse
-      // them. A fresh X-QP room object after empty deletion restarts at 1;
-      // there is no cross-room global guarantee, no authentication/security
-      // claim, and raw unsupported replay formats stay opaque. No result is
-      // ever fabricated for Quick Play: the tower ends open-ended and the
-      // local client falls back to its own replay statistics.
-      const humans = [c]
-      const playerIds = new Set([userid, RIVAL_BOT_USERID])
-      if (options.sharedQuickPlay) {
-        for (const member of room.members) {
-          const user = member.user
-          if (
-            !user ||
-            member.bracket === 'spectator' ||
-            user.role === 'bot' ||
-            !/^[0-9a-f]{24}$/i.test(user.id) ||
-            !user.username.trim() ||
-            playerIds.has(user.id)
-          )
-            continue
-          playerIds.add(user.id)
-          humans.push(member)
-        }
-      }
-      const chosenGameId = room.nextGameId ?? 1
-      const rivalGameId = chosenGameId + humans.length
-      if (chosenGameId < 1 || rivalGameId > 8191)
-        return fail(c, cmd, 'Experimental game IDs exhausted for this room')
-      room.nextGameId = rivalGameId + 1
-      const rival = room.qpBot ?? makeQpBotConn()
-      room.qpBot = rival
-      const towerSeed = new DataView(bytes(4).buffer).getUint32(0) & 0x7fffffff
-      let setup: ReturnType<typeof buildMockMatch> | undefined
-      try {
-        setup = buildMockMatch({
-          players: [
-            ...humans.map((member, index) => ({
-              userid: member.user!.id,
-              username: member.user!.username,
-              gameid: chosenGameId + index,
-            })),
-            { userid: RIVAL_BOT_USERID, username: RIVAL_BOT_USERNAME, gameid: rivalGameId },
-          ],
-          seed: towerSeed,
-        })
-      } catch {
-        return fail(c, cmd, 'Cannot build experimental game setup for this player')
-      }
       // Fresh arrays per start: never share the inbound mods reference and
       // never reuse a cached zenith_mods array across sessions.
       const standardHas = (name: string) => selectedStandardMods?.includes(name) === true
@@ -1441,19 +1408,125 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         doublehole: standardHas('doublehole'),
         allspin: standardHas('allspin'),
       }
-      const players = setup.ready.players.map((player) => ({
-        ...player,
-        options: {
-          ...buildRivalTowerOptions({
-            gameid: player.gameid,
-            username: player.options.username,
-            seed: towerSeed,
-            mods: modArray,
-            flags: modFlags,
-          }),
-          ...(tutorial && player.userid === userid ? { tutorial: true } : {}),
-        },
-      }))
+      /** Mods are per player; the tower seed is shared by one round. */
+      const towerPlayers = (
+        entries: { userid: string; username: string; gameid: number }[],
+        seed: number,
+      ): QuickPlayPlayer[] =>
+        buildMockMatch({ players: entries, seed }).ready.players.map((player) => ({
+          ...player,
+          options: {
+            ...buildRivalTowerOptions({
+              gameid: player.gameid,
+              username: player.options.username,
+              seed,
+              mods: modArray,
+              flags: modFlags,
+            }),
+            ...(tutorial && player.userid === userid ? { tutorial: true } : {}),
+          },
+        }))
+      if (room.playing || room.match) {
+        // A reload can join before the old tab's close reaches Ribbon.
+        // Only a newer connection for the same player may replace that run.
+        const members = [...room.members]
+        const previous = members
+          .slice(0, members.indexOf(c))
+          .find((member) => member.user?.id === userid && room.match?.active.has(member))
+        if (c.bracket === 'spectator') return fail(c, cmd, 'Match already started')
+        if (previous) {
+          leave(previous)
+          send(previous, 130, { success: true })
+          if (rooms.get(room.id) !== room || !room.members.has(c)) return
+        } else if (!options.sharedQuickPlay) return fail(c, cmd, 'Match already started')
+      }
+      if (room.playing || room.match) {
+        // Shared Quick Play has no round boundary for players: START during
+        // a live round enters it with a fresh game ID, like the official
+        // lobby where everyone climbs on their own schedule.
+        const match = room.match
+        const qp = match?.quickPlay
+        if (!match || !qp || match.active.has(c)) return fail(c, cmd, 'Match already started')
+        const gameid = room.nextGameId ?? 1
+        if (gameid < 1 || gameid > 8191)
+          return fail(c, cmd, 'Experimental game IDs exhausted for this room')
+        room.nextGameId = gameid + 1
+        let player: QuickPlayPlayer
+        try {
+          player = towerPlayers([{ userid, username, gameid }], qp.seed)[0]!
+        } catch {
+          return fail(c, cmd, 'Cannot build experimental game setup for this player')
+        }
+        const opponents = [...match.active].filter((member) => member !== c)
+        match.gameids.set(c, gameid)
+        match.active.add(c)
+        match.early.set(c, new Set(opponents))
+        for (const opponent of opponents) match.early.get(opponent)?.add(c)
+        qp.players.set(c, player)
+        qp.history.delete(c)
+        qp.altitude.delete(c)
+        // A previous run on this connection must not leak into the new game.
+        if (match.attack) {
+          match.attack.targetAssigned.delete(c)
+          match.attack.targetReady.delete(c)
+          match.attack.nextIgeId.delete(c)
+          match.attack.lastIid.delete(c)
+          match.attack.window.delete(c)
+        }
+        const current = matchGuard(room, match, true)
+        if (!send(c, 63, { player })) {
+          if (!current()) return
+          leave(c)
+          safeClose(c, 1011, 'Game setup delivery failed')
+          return
+        }
+        // The bundled client keeps the boards it was spectating when its own
+        // game begins (OnReplayEnter attaches, never replaces), so only an
+        // entrant that never subscribed gets the live boards here.
+        if (!qp.viewers.has(c)) {
+          if (!sendQuickPlayBoards(c, room, match, current) || !match.active.has(c)) return
+          qp.viewers.add(c)
+        }
+        for (const viewer of [...qp.viewers]) {
+          if (!current() || !match.active.has(c)) return
+          if (viewer !== c && room.members.has(viewer)) send(viewer, 63, { player })
+        }
+        if (!current() || !match.active.has(c)) return
+        refreshAttackTargets(room, match)
+        return
+      }
+      if (c.bracket === 'spectator') return fail(c, cmd, 'Spectators cannot start practice')
+      // Per-live-room monotonic non-reused 13-bit game IDs, mirroring
+      // custom starts: one for the starter, one for the virtual rival.
+      // Validate input/user first; reject exhaustion before touching
+      // playing/match/send. Both IDs are reserved (burned) here, before
+      // building or sending, so builder and send failures never reuse
+      // them. A fresh X-QP room object after empty deletion restarts at 1;
+      // there is no cross-room global guarantee, no authentication/security
+      // claim, and raw unsupported replay formats stay opaque. No result is
+      // ever fabricated for Quick Play: the tower ends open-ended and the
+      // local client falls back to its own replay statistics.
+      const humans = [c]
+      const chosenGameId = room.nextGameId ?? 1
+      const rivalGameId = chosenGameId + humans.length
+      if (chosenGameId < 1 || rivalGameId > 8191)
+        return fail(c, cmd, 'Experimental game IDs exhausted for this room')
+      room.nextGameId = rivalGameId + 1
+      const rival = room.qpBot ?? makeQpBotConn()
+      room.qpBot = rival
+      const towerSeed = new DataView(bytes(4).buffer).getUint32(0) & 0x7fffffff
+      let players: QuickPlayPlayer[]
+      try {
+        players = towerPlayers(
+          [
+            { userid, username, gameid: chosenGameId },
+            { userid: RIVAL_BOT_USERID, username: RIVAL_BOT_USERNAME, gameid: rivalGameId },
+          ],
+          towerSeed,
+        )
+      } catch {
+        return fail(c, cmd, 'Cannot build experimental game setup for this player')
+      }
       const participants = [...humans, rival]
       room.generation = Symbol()
       room.playing = true
@@ -1463,8 +1536,9 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         eliminated: [],
         ...(options.sharedQuickPlay
           ? {
-              attack: humans.length > 1 ? makeAttackState() : undefined,
+              attack: makeAttackState(),
               quickPlay: {
+                seed: towerSeed,
                 players: new Map(participants.map((member, index) => [member, players[index]!])),
                 viewers: new Set(room.members),
                 history: new Map(),
@@ -1498,14 +1572,9 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           if (!startedMatch.active.has(member) || !room.members.has(member)) break
           if (send(member, 63, { player })) continue
           if (!current()) return
-          if (options.sharedQuickPlay && humans.length > 1) {
-            leave(member)
-            safeClose(member, 1011, 'Game setup delivery failed')
-          } else {
-            room.playing = false
-            room.match = undefined
-            cancelQpRivalFor(room, startedMatch, startedGeneration)
-          }
+          room.playing = false
+          room.match = undefined
+          cancelQpRivalFor(room, startedMatch, startedGeneration)
           break
         }
       }
@@ -2162,7 +2231,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (match.quickPlay)
           guardedBroadcast(room, 61, { sb: [] }, current, [...match.quickPlay.viewers])
         guardedUpdate(room, current)
-      }
+      } else refreshAttackTargets(room, match)
       return
     }
     // Relay client-owned game events, not authoritative game simulation or replay verification.
@@ -2506,6 +2575,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           if (match?.quickPlay && !match.quickPlay.viewers.has(member)) continue
           if (!sendReplay(member, rawPayload!)) match?.early.get(member)?.delete(c)
         }
+        if (!retired && match && room.system === 'qp' && terminalReason != null && current())
+          refreshAttackTargets(room, match)
         if (retired && current()) {
           if (match?.quickPlay)
             guardedBroadcast(room, 61, { sb: [] }, current, [...match.quickPlay.viewers])

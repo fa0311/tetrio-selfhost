@@ -77,7 +77,7 @@ try {
 
 Use `startQuickPlay({ mods, tutorial })` to select modifiers or enable the native tutorial option. The local server accepts any combination of `nohold`, `gravity`, `messy`, `volatile`, `doublehole`, and `allspin`. Use `startQuickPlay()` again after a run ends.
 
-`snapshot().zenith` returns your live altitude, floor, rank, peak rank, and bonus. `status().quickPlay` returns the local scoreboard and the virtual rival's reconstructed board once its replay arrives. The rival follows a recording with its original rules. Runs produce local replays and remain `submitted: false`. The web server starts one shared Quick Play round for the players in the lobby, with one virtual rival. The first START selects the round’s mods. Players who arrive during a round can join the next one. The final human departure or game over ends the round.
+`snapshot().zenith` returns your live altitude, floor, rank, peak rank, and bonus. `status().quickPlay` returns the local scoreboard and the virtual rival's reconstructed board once its replay arrives. The rival follows a recording with its original rules. Runs produce local replays and remain `submitted: false`. The web server runs one shared Quick Play round with one virtual rival. START enters only the player who pressed it, with that player's own mods. The first START opens the round; anyone in the lobby can enter it while it runs, and an eliminated player can press START again without waiting for the others. Everyone in a round climbs the same tower seed. The round ends when its last human player leaves or tops out.
 
 ### JSON-RPC over stdio
 

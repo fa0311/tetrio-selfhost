@@ -445,10 +445,14 @@ test('shared Quick Play reports live altitude, relays attacks and lets late view
   })
   const { a, b } = joinQP(server)
   a.send(48, { mods: [], tutorial: false })
+  // START is per player: b stays in the lobby until it enters the live round.
+  expect(qpHuman63(b).player.userid).toBe(ID_A)
+  b.send(48, { mods: [], tutorial: false })
+  expect(qpId(b)).toBe(3)
   const live = hex('c7050a0008000090')
   a.sendRaw(live)
-  b.sendRaw(reencodeExt10GameId(live, 2))
-  const attack = ['dsh-attack-v1', 2, 4, 1, 0, 4, 35, 60]
+  b.sendRaw(reencodeExt10GameId(live, 3))
+  const attack = ['dsh-attack-v1', 3, 4, 1, 0, 4, 35, 60]
   a.send(58, attack)
   expect(b.commands().filter((p) => p.command === 64)).toHaveLength(2)
   a.send(58, attack)
@@ -463,16 +467,16 @@ test('shared Quick Play reports live altitude, relays attacks and lets late view
       (bytes) => bytes[4] === 62 && Buffer.from(bytes.subarray(5)).equals(live),
     ),
   ).toBe(true)
-  spectator.send(70, 2)
-  spectator.send(68, 2)
+  spectator.send(70, 3)
+  spectator.send(68, 3)
   expect(spectator.commands().at(-1)).toMatchObject({
     command: 65,
-    data: { gameid: 2, data: 'early' },
+    data: { gameid: 3, data: 'early' },
   })
 
   a.send(58, ['dsh-zenith-altitude-v1', 1, 9.6])
-  b.send(58, ['dsh-zenith-altitude-v1', 2, 23.4])
-  a.send(58, ['dsh-zenith-altitude-v1', 2, 99])
+  b.send(58, ['dsh-zenith-altitude-v1', 3, 23.4])
+  a.send(58, ['dsh-zenith-altitude-v1', 3, 99])
   const board = () =>
     spectator
       .commands()
@@ -482,7 +486,7 @@ test('shared Quick Play reports live altitude, relays attacks and lets late view
   expect(board()).toMatchObject({
     sb: expect.arrayContaining([
       expect.objectContaining({ gameid: 1, stats: expect.objectContaining({ altitude: 9.6 }) }),
-      expect.objectContaining({ gameid: 2, stats: expect.objectContaining({ altitude: 23.4 }) }),
+      expect.objectContaining({ gameid: 3, stats: expect.objectContaining({ altitude: 23.4 }) }),
     ]),
   })
 
@@ -492,14 +496,135 @@ test('shared Quick Play reports live altitude, relays attacks and lets late view
   await Bun.sleep(100)
   expect(board()).toMatchObject({
     sb: expect.arrayContaining([
-      expect.objectContaining({ gameid: 2, stats: expect.objectContaining({ altitude: 23.4 }) }),
+      expect.objectContaining({ gameid: 3, stats: expect.objectContaining({ altitude: 23.4 }) }),
     ]),
   })
   expect(board()).not.toMatchObject({
     sb: expect.arrayContaining([expect.objectContaining({ gameid: 1 })]),
   })
-  a.send(68, 2)
-  expect(a.commands().at(-1)).toMatchObject({ command: 65, data: { gameid: 2, data: 'early' } })
+  a.send(68, 3)
+  expect(a.commands().at(-1)).toMatchObject({ command: 65, data: { gameid: 3, data: 'early' } })
   b.send(50, null)
   expect(board()).toEqual({ sb: [] })
+})
+
+describe('shared Quick Play entry during a live round', () => {
+  const shared = () =>
+    createRibbonServer({
+      experimentalGameSetup: true,
+      experimentalZenithStandardMods: true,
+      sharedQuickPlay: true,
+      qpRivalDelayScale: 0,
+    })
+  const start = { mods: [], tutorial: false }
+  const setups = (peer: ReturnType<typeof client>) =>
+    peer
+      .commands()
+      .filter((p) => p.command === 63)
+      .map((p) => (p.data as any).player)
+  const targets = (peer: ReturnType<typeof client>) =>
+    peer
+      .commands()
+      .filter((p) => p.command === 64 && (p.data as any).iges?.[0]?.type === 'target')
+      .map((p) => (p.data as any).iges[0].data.targets)
+  const live = hex('c7050a0008000090')
+
+  test('START only enters the sender and a later START joins the same tower', () => {
+    const server = shared()
+    const { a, b } = joinQP(server)
+    a.send(48, start)
+    expect(setups(a).map((player) => player.userid)).toEqual([ID_A, RIVAL_BOT_USERID])
+    // The lobby member watches both boards without being started.
+    expect(setups(b).map((player) => player.userid)).toEqual([ID_A, RIVAL_BOT_USERID])
+
+    b.send(48, { mods: ['nohold'], tutorial: false })
+    expect(b.commands().some((p) => (p.data as any)?.error)).toBe(false)
+    const entered = setups(b).at(-1)
+    expect(entered).toMatchObject({ userid: ID_B, gameid: 3 })
+    expect(entered.options.seed).toBe(setups(a)[0].options.seed)
+    // Boards the client already spectates are not attached a second time.
+    expect(setups(b)).toHaveLength(3)
+    expect(setups(a).at(-1)).toMatchObject({ userid: ID_B, gameid: 3 })
+    // Mods belong to the player, not to the round.
+    expect(entered.options.zenith_mods).toEqual(['nohold'])
+    expect(setups(a)[0].options.zenith_mods ?? []).toEqual([])
+
+    b.send(48, start)
+    expect(b.commands().at(-1)).toMatchObject({
+      command: 48,
+      data: { success: false, error: 'Match already started' },
+    })
+  })
+
+  test('a member who never subscribed gets the live boards behind its own', () => {
+    const server = shared()
+    const a = client(server, ID_A)
+    a.send(129, 'X-QP')
+    a.send(48, start)
+    a.sendRaw(live)
+    const b = client(server, ID_B)
+    b.send(129, 'X-QP')
+    b.send(48, start)
+    expect(setups(b).map((player) => player.userid)).toEqual([ID_B, ID_A, RIVAL_BOT_USERID])
+    expect(
+      b.messages.some((bytes) => bytes[4] === 62 && Buffer.from(bytes.subarray(5)).equals(live)),
+    ).toBe(true)
+  })
+
+  test('an eliminated player re-enters while the others keep playing', () => {
+    const server = shared()
+    const { a, b } = joinQP(server)
+    a.send(48, start)
+    b.send(48, start)
+    a.sendRaw(hex(TOPOUT_G1_HEX))
+    a.send(48, start)
+    expect(qpId(a)).toBe(4)
+    expect(setups(b).at(-1)).toMatchObject({ userid: ID_A, gameid: 4 })
+    // The retired game ID no longer relays; the new one does.
+    a.sendRaw(live)
+    expect(a.commands().at(-1)).toMatchObject({ command: 62, data: { success: false } })
+    const fresh = reencodeExt10GameId(live, 4)
+    a.sendRaw(fresh)
+    expect(
+      b.messages.some((bytes) => bytes[4] === 62 && Buffer.from(bytes.subarray(5)).equals(fresh)),
+    ).toBe(true)
+    // The round outlives its starter and ends with the last player.
+    b.send(50, null)
+    a.send(50, null)
+    a.send(48, start)
+    expect(setups(a).at(-1)).toMatchObject({ userid: RIVAL_BOT_USERID })
+    expect(setups(a).at(-2)).toMatchObject({ userid: ID_A, gameid: 5 })
+  })
+
+  test('attack targets follow the roster', () => {
+    const server = shared()
+    const { a, b } = joinQP(server)
+    const c = client(server, ID_C)
+    c.send(129, 'X-QP')
+    a.send(48, start)
+    a.sendRaw(live)
+    // Alone with the virtual rival there is nobody to target yet.
+    expect(targets(a)).toEqual([])
+
+    b.send(48, start)
+    a.sendRaw(live)
+    b.sendRaw(reencodeExt10GameId(live, 3))
+    expect(targets(a)).toEqual([[3]])
+    expect(targets(b)).toEqual([[1]])
+
+    c.send(48, start)
+    expect(targets(a).at(-1)).toEqual([3, 4])
+    expect(targets(b).at(-1)).toEqual([1, 4])
+    c.sendRaw(reencodeExt10GameId(live, 4))
+    expect(targets(c)).toEqual([[1, 3]])
+
+    c.send(58, ['dsh-attack-v1', 1, 4, 1, 0, 4, 35, 60])
+    expect(
+      a.commands().filter((p) => p.command === 64 && (p.data as any).iges?.[0]?.type !== 'target'),
+    ).toHaveLength(1)
+
+    b.sendRaw(reencodeExt10GameId(hex(TOPOUT_G1_HEX), 3))
+    expect(targets(a).at(-1)).toEqual([4])
+    expect(targets(c).at(-1)).toEqual([1])
+  })
 })
