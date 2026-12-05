@@ -196,7 +196,7 @@ describe('loopback server integration', () => {
         await fetch(`http://127.0.0.1:${experimental.port}/js/tetrio.js`)
       ).text()
       expect(normalSource).toBe(source)
-      expect(patchedSource).toContain('location.hostname==="127.0.0.1"')
+      expect(patchedSource).toContain('location.hostname!=="tetr.io"')
       expect(patchedSource).toContain('submitted:false')
       expect(snapshot.scripts[0]!.source).toBe(source)
     } finally {
