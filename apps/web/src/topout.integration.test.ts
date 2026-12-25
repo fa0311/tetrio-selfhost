@@ -381,6 +381,29 @@ describe('experimental local 1v1 topout integration', () => {
     expect(host.commands().at(-1)?.data).toMatchObject({ error: 'Not in a room' })
   })
 
+  test('a top-out caused by garbage (garbagesmash) ends the 1v1 like topout', () => {
+    const { host, guest } = setup1v1(true)
+    guest.sendRaw(hex('c70e0a0010000091c7060d50000030abcd'))
+    const end = host.commands().find((p) => p.command === 57)!.data as any
+    expect(end.leaderboard[0].id).toBe(HOST)
+    expect(guest.commands().some((p) => p.command === 57)).toBe(true)
+  })
+
+  test('garbagesmash eliminates a free-for-all player and the last one wins', () => {
+    const server = createRibbonServer({ experimentalGameSetup: true })
+    const peers = [HOST, GUEST, '000000000000000000000003'].map((t) => client(server, t))
+    peers[0]!.send(128, false)
+    const room = (peers[0]!.commands().find((p) => p.command === 128)!.data as any).room.id
+    peers[1]!.send(129, room)
+    peers[2]!.send(129, room)
+    peers[0]!.send(132, null)
+    peers[1]!.sendRaw(hex('c70e0a0010000091c7060d50000030abcd'))
+    expect(peers[0]!.commands().some((p) => p.command === 57)).toBe(false)
+    peers[2]!.sendRaw(hex('c70e0a0018000091c7060d50000030abcd'))
+    const end = peers[0]!.commands().find((p) => p.command === 57)!.data as any
+    expect(end.leaderboard[0].id).toBe(HOST)
+  })
+
   test('non-topout ext relays without declaring winner', () => {
     const { host, guest } = setup1v1(true)
     expect(detectReplayEndReason(EMPTY_G1)).toBeUndefined()

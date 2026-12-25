@@ -67,9 +67,16 @@
  * unverified.
  */
 
-import { parseObservedBotBoard, type ObservedBotBoard } from '@tetrio-selfhost/board-planner/bot-board'
+import {
+  parseObservedBotBoard,
+  type ObservedBotBoard,
+} from '@tetrio-selfhost/board-planner/bot-board'
 import { readObservedBotBoard } from './bot-board-reader'
-import { OBSERVED_L_MAX_X, OBSERVED_L_MIN_X, planObservedL } from '@tetrio-selfhost/board-planner/bot-l-planner'
+import {
+  OBSERVED_L_MAX_X,
+  OBSERVED_L_MIN_X,
+  planObservedL,
+} from '@tetrio-selfhost/board-planner/bot-l-planner'
 import {
   observedInitialXRange,
   planObservedInitialPiece,

@@ -24,14 +24,15 @@ export interface MockMatchParameters {
  * never be overridden through this type.
  */
 export type GameRules = {
-  -readonly [K in keyof typeof DEFAULT_PRESET_GAME_OPTIONS]:
-    (typeof DEFAULT_PRESET_GAME_OPTIONS)[K] extends boolean
-      ? boolean
-      : (typeof DEFAULT_PRESET_GAME_OPTIONS)[K] extends number
-        ? number
-        : (typeof DEFAULT_PRESET_GAME_OPTIONS)[K] extends string
-          ? string
-          : never
+  -readonly [
+    K in keyof typeof DEFAULT_PRESET_GAME_OPTIONS
+  ]: (typeof DEFAULT_PRESET_GAME_OPTIONS)[K] extends boolean
+    ? boolean
+    : (typeof DEFAULT_PRESET_GAME_OPTIONS)[K] extends number
+      ? number
+      : (typeof DEFAULT_PRESET_GAME_OPTIONS)[K] extends string
+        ? string
+        : never
 }
 
 export interface MockReadyPlayerOptions {

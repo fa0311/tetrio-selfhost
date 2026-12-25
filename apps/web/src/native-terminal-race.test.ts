@@ -349,6 +349,8 @@ describe('native terminal synchronous delivery', () => {
     const { server, host, guest } = setup()
     const spectator = client(server, THIRD)
     spectator.send(129, host.decoded(128)[0].room.id)
+    // A member who joined after the start receives frames once it is watching.
+    spectator.send(53, null)
     let senderClosed = false
     host.socket.close = () => {
       senderClosed = true

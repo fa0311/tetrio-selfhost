@@ -67,7 +67,10 @@
  */
 
 import { dialogGuardExpression } from './bot-autojoin'
-import { parseObservedBotBoard, type ObservedBotBoard } from '@tetrio-selfhost/board-planner/bot-board'
+import {
+  parseObservedBotBoard,
+  type ObservedBotBoard,
+} from '@tetrio-selfhost/board-planner/bot-board'
 
 /** Minimal already-connected local CDP surface needed by the reader. */
 export interface BotBoardReaderCdp {

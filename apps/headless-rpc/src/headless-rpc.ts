@@ -4,7 +4,11 @@ import {
   type HeadlessGameOptions,
   type HeadlessInput,
 } from '@tetrio-selfhost/headless'
-import { connectHeadlessRoom, type HeadlessQuickPlayMod, type HeadlessRoom } from '@tetrio-selfhost/headless/headless-room'
+import {
+  connectHeadlessRoom,
+  type HeadlessQuickPlayMod,
+  type HeadlessRoom,
+} from '@tetrio-selfhost/headless/headless-room'
 import { DEFAULT_PRESET_GAME_OPTIONS } from '@tetrio-selfhost/compatible-api/match'
 
 const MAX_REQUEST_BYTES = 1024 * 1024

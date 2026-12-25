@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test'
-import { loadHeadlessEngine, connectHeadlessRoom, type HeadlessInput } from '@tetrio-selfhost/headless'
+import {
+  loadHeadlessEngine,
+  connectHeadlessRoom,
+  type HeadlessInput,
+} from '@tetrio-selfhost/headless'
 import { startServer } from './index'
 import { encodeRibbonCommand, decodeRibbonPacket } from '@tetrio-selfhost/compatible-api/ribbon'
 

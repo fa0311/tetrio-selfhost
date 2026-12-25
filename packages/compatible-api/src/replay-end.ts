@@ -252,6 +252,15 @@ function scan(body: Uint8Array): TerminalReason {
 }
 
 /**
+ * Whether a self-reported terminal reason means that the player lost the
+ * round. `garbagesmash` is a top-out caused by incoming garbage, so it counts
+ * exactly like `topout`.
+ */
+export function isLossReason(reason: TerminalReason): boolean {
+  return reason === 'topout' || reason === 'garbagesmash' || reason === 'forfeit'
+}
+
+/**
  * Detect the terminal `gameoverreason` of a cmd62 replay body (the
  * MessagePack ext10 value, without the leading command byte).
  *
@@ -259,7 +268,7 @@ function scan(body: Uint8Array): TerminalReason {
  * the parsed envelopes contain exactly one final `end` frame; otherwise
  * returns `undefined`. The remaining frame body is not validated. Never throws
  * for byte inputs.
- * Callers gating auto-progress should check `=== 'topout'`.
+ * Callers gating auto-progress should use `isLossReason`.
  */
 export function detectReplayEndReason(body: Uint8Array): TerminalReason {
   if (!(body instanceof Uint8Array)) throw new TypeError('Replay body must be a Uint8Array')

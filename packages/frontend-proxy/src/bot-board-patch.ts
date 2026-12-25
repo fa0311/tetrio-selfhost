@@ -111,10 +111,14 @@ export const LOCAL_BOARD_METHOD_PREFIX = '_AttachLocal(e){'
 export const LOCAL_BOARD_DECL_TEXT = 'const t=new v("keyboard",{socket:this._socket});'
 export const LOCAL_BOARD_ANCHOR = LOCAL_BOARD_METHOD_PREFIX + LOCAL_BOARD_DECL_TEXT
 
-const LOCAL_BOARD_ANCHORS = [
-  LOCAL_BOARD_ANCHOR,
-  LOCAL_BOARD_METHOD_PREFIX + 'const t=new k("keyboard",{socket:this._socket});',
-]
+/**
+ * Minified identifiers change with every upstream build, so the anchor only
+ * pins the shape: the method name, one parameter, and a first statement
+ * that constructs the keyboard game from `this._socket`. Captures the
+ * parameter, the game variable, and the game class.
+ */
+const LOCAL_BOARD_ANCHOR_RE =
+  /_AttachLocal\(([A-Za-z_$][\w$]*)\)\{const ([A-Za-z_$][\w$]*)=new ([A-Za-z_$][\w$]*)\("keyboard",\{socket:this\._socket\}\);/g
 
 /** Global tag installed by the injected observer (also the double-patch guard). */
 export const LOCAL_BOARD_TAG = '__DSH_LOCAL_BOARD_V1__'
@@ -206,19 +210,26 @@ function methodKeyName(node: AstNode): string | null {
   return null
 }
 
-/** Match the keyboard declaration for either known constructor. */
-function isKeyboardDeclaration(node: AstNode): boolean {
+/** Minified names captured from the anchor; they differ between client builds. */
+interface AttachNames {
+  param: string
+  game: string
+  gameClass: string
+}
+
+/** Match the keyboard declaration for the captured game variable and class. */
+function isKeyboardDeclaration(node: AstNode, names: AttachNames): boolean {
   if (node.type !== 'VariableDeclaration' || node.kind !== 'const') return false
   const declarations = node.declarations as AstNode[] | undefined
   if (!Array.isArray(declarations) || declarations.length !== 1) return false
   const declarator = declarations[0] as AstNode
   if (declarator.type !== 'VariableDeclarator') return false
   const id = declarator.id as AstNode | undefined
-  if (id?.type !== 'Identifier' || id.name !== 't') return false
+  if (id?.type !== 'Identifier' || id.name !== names.game) return false
   const init = declarator.init as AstNode | undefined
   if (init?.type !== 'NewExpression') return false
   const callee = init.callee as AstNode | undefined
-  if (callee?.type !== 'Identifier' || (callee.name !== 'v' && callee.name !== 'k')) return false
+  if (callee?.type !== 'Identifier' || callee.name !== names.gameClass) return false
   const args = init.arguments as AstNode[] | undefined
   if (!Array.isArray(args) || args.length !== 2) return false
   const first = args[0] as AstNode
@@ -246,7 +257,7 @@ function isKeyboardDeclaration(node: AstNode): boolean {
   return true
 }
 
-function checkAttachMethod(node: AstNode): AstNode | null {
+function checkAttachMethod(node: AstNode, names: AttachNames): AstNode | null {
   if (node.type !== 'MethodDefinition') return null
   if (node.kind !== 'method' || node.computed === true || node.static === true) return null
   if (methodKeyName(node) !== '_AttachLocal') return null
@@ -256,13 +267,13 @@ function checkAttachMethod(node: AstNode): AstNode | null {
   const params = fn.params as AstNode[] | undefined
   if (!Array.isArray(params) || params.length !== 1) return null
   const param = params[0] as AstNode
-  if (param.type !== 'Identifier' || param.name !== 'e') return null
+  if (param.type !== 'Identifier' || param.name !== names.param) return null
   const body = fn.body as AstNode | undefined
   if (body?.type !== 'BlockStatement') return null
   const statements = body.body as AstNode[] | undefined
   if (!Array.isArray(statements) || statements.length < 1) return null
   const first = statements[0] as AstNode
-  if (!isKeyboardDeclaration(first)) return null
+  if (!isKeyboardDeclaration(first, names)) return null
   if (typeof node.start !== 'number' || typeof node.end !== 'number') return null
   if (typeof first.start !== 'number' || typeof first.end !== 'number') return null
   return first
@@ -282,7 +293,7 @@ function checkAttachMethod(node: AstNode): AstNode | null {
  * nothing and removes a previously-owned stale hook without touching
  * foreign globals. Tokens are liveness hints only, never proof.
  */
-function buildLocalBoardInsert(originLiteral: string, portLiteral: string): string {
+function buildLocalBoardInsert(originLiteral: string, portLiteral: string, game: string): string {
   const sockCheck =
     'function __dshSockOk(__dshS){' +
     'try{' +
@@ -349,7 +360,9 @@ function buildLocalBoardInsert(originLiteral: string, portLiteral: string): stri
     originLiteral +
     ')return null;' +
     'if(!__dshSockOk(__dshSockRef))return null;' +
-    'var __dshSt;try{__dshSt=t.state}catch(__dshE0){return null;}' +
+    'var __dshSt;try{__dshSt=' +
+    game +
+    '.state}catch(__dshE0){return null;}' +
     'if(__dshSt===null||typeof __dshSt!=="object"||Array.isArray(__dshSt))return null;' +
     'var __dshGet=Object.getOwnPropertyDescriptor;' +
     'var __dshRead=function(__dshO,__dshQ){' +
@@ -407,7 +420,11 @@ function buildLocalBoardInsert(originLiteral: string, portLiteral: string): stri
     'var __dshCW=__dshRead(__dshRow,String(__dshJ));' +
     'if(__dshCW===null)return null;' +
     'var __dshCell=__dshCW.value;' +
-    'if(__dshCell===null){__dshOR.push(null);}else{' +
+    'if(__dshCell===null){__dshOR.push(null);}' +
+    // Received garbage is stored as "gb" (dark: "gbd"); report it under the
+    // client's own single-letter garbage colours so readers keep one shape.
+    'else if(__dshCell==="gb"){__dshOR.push("g");}' +
+    'else if(__dshCell==="gbd"){__dshOR.push("d");}else{' +
     'if(typeof __dshCell!=="string"||__dshCell.length!==1)return null;' +
     'var __dshCc=__dshCell.charCodeAt(0);' +
     'if((__dshCc>=65&&__dshCc<=90)||(__dshCc>=97&&__dshCc<=122)){__dshOR.push(__dshCell);}' +
@@ -463,16 +480,19 @@ export function patchLocalBoardObservation(
   // The exact anchor text must occur exactly once; comments, strings, and
   // near misses that happen to contain it still fail closed below via the
   // AST range check.
-  let anchorStart = -1
-  let anchorEnd = -1
-  for (const anchor of LOCAL_BOARD_ANCHORS) {
-    const start = source.indexOf(anchor)
-    if (start === -1) continue
-    if (anchorStart !== -1 || source.indexOf(anchor, start + 1) !== -1) return unchanged
-    anchorStart = start
-    anchorEnd = start + anchor.length
+  const anchors = [...source.matchAll(LOCAL_BOARD_ANCHOR_RE)]
+  if (anchors.length !== 1) return unchanged
+  const anchor = anchors[0] as RegExpMatchArray
+  const names: AttachNames = {
+    param: anchor[1] as string,
+    game: anchor[2] as string,
+    gameClass: anchor[3] as string,
   }
-  if (anchorStart === -1) return unchanged
+  // The injected observer declares `__dsh*` locals next to the game variable.
+  if (names.game.startsWith('__dsh')) return unchanged
+  const anchorStart = anchor.index as number
+  const anchorEnd = anchorStart + anchor[0].length
+  const prefixLength = '_AttachLocal('.length + names.param.length + '){'.length
   let program: unknown
   try {
     const parsed = parseSync('client.js', source)
@@ -496,19 +516,19 @@ export function patchLocalBoardObservation(
   // Exactly one class-method definition and no same-named definition in any
   // other scope (standalone functions, object literals, class fields).
   if (methods.length !== 1 || others.length !== 0) return unchanged
-  const declaration = checkAttachMethod(methods[0] as AstNode)
+  const declaration = checkAttachMethod(methods[0] as AstNode, names)
   if (!declaration) return unchanged
   const declStart = declaration.start as number
   const declEnd = declaration.end as number
   // The verified AST declaration must correspond to the exact anchor text:
   // this excludes anchors that only live in comments or string literals.
-  if (declStart !== anchorStart + LOCAL_BOARD_METHOD_PREFIX.length || declEnd !== anchorEnd) {
+  if (declStart !== anchorStart + prefixLength || declEnd !== anchorEnd) {
     return unchanged
   }
   const port = new URL(expectedOrigin).port
   const patched =
     source.slice(0, declEnd) +
-    buildLocalBoardInsert(JSON.stringify(expectedOrigin), JSON.stringify(port)) +
+    buildLocalBoardInsert(JSON.stringify(expectedOrigin), JSON.stringify(port), names.game) +
     source.slice(declEnd)
   // The patched output must remain parsable JavaScript.
   try {

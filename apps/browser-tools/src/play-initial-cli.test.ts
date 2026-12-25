@@ -696,7 +696,9 @@ describe('play-initial module honesty + other commands preserved', () => {
     const log2 = spyOn(console, 'log').mockImplementation(() => {})
     try {
       await main(['bot', '--help'])
-      expect(log2.mock.calls.map((a) => String(a[0])).join('\n')).toMatch(/Usage: bun run browser:bot/)
+      expect(log2.mock.calls.map((a) => String(a[0])).join('\n')).toMatch(
+        /Usage: bun run browser:bot/,
+      )
     } finally {
       log2.mockRestore()
     }

@@ -1132,9 +1132,9 @@ describe('loopback server integration', () => {
     try {
       // Helper: allowlisted origin proceeds despite scheme/host mismatch from
       // TLS termination; anything else still fails closed.
-      expect(isApiBrowserRequestAllowed('/api/users/me', `http://tunnel-host.example`, tunnel, [
-        tunnel,
-      ])).toBe(true)
+      expect(
+        isApiBrowserRequestAllowed('/api/users/me', `http://tunnel-host.example`, tunnel, [tunnel]),
+      ).toBe(true)
       expect(isApiBrowserRequestAllowed('/api/users/me', base, tunnel)).toBe(false)
       expect(
         isApiBrowserRequestAllowed('/api/users/me', `http://tunnel-host.example`, tunnel),

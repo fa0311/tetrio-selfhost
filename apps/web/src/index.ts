@@ -126,6 +126,7 @@ export async function main(argv = process.argv.slice(2)) {
       allowedOrigins,
       roomStore: database.rooms,
       soloStore: database.solo,
+      traceRibbon: process.env.TETRIO_SELFHOST_TRACE === '1',
     })
   } catch (error) {
     database.close()
@@ -190,6 +191,8 @@ export interface ServerOptions {
    */
   experimentalZenithStandardMods?: boolean
   localOrigin?: string
+  /** Log every Ribbon command received or sent (`TETRIO_SELFHOST_TRACE=1`). */
+  traceRibbon?: boolean
   /** Upstream origin for on-demand asset fetches; defaults to https://tetr.io. */
   upstream?: string
   /**
@@ -355,6 +358,7 @@ export function startServer(
   app.route('/', frontend)
   const ribbon = createRibbonServer({
     roomStore: options.roomStore,
+    trace: options.traceRibbon ? (line) => console.log(`ribbon ${line}`) : undefined,
     experimentalGameSetup,
     sharedQuickPlay: true,
     experimentalSelfReportedAttacks: experimentalGameSetup,

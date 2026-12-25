@@ -139,9 +139,11 @@ export function rewriteExt10GameId(body: Uint8Array, newId: number): Uint8Array 
  * Stamp the prerecorded snapshot with the runtime bot gameid.
  * Identity fields only; the fixture is never mutated.
  */
-export function rewriteRivalSnapshot(
-  gameid: number,
-): { frame: number; game: unknown; overrides: unknown } {
+export function rewriteRivalSnapshot(gameid: number): {
+  frame: number
+  game: unknown
+  overrides: unknown
+} {
   if (!Number.isInteger(gameid) || gameid < 0 || gameid > 8191) {
     throw new RangeError('gameid must be an integer between 0 and 8191')
   }
@@ -371,12 +373,15 @@ export function buildScoreboardRow(
   rank: number,
 ): RivalScoreboardRow {
   if (typeof id !== 'string' || !id) throw new TypeError('id must be a nonempty string')
-  if (typeof username !== 'string' || !username) throw new TypeError('username must be a nonempty string')
+  if (typeof username !== 'string' || !username)
+    throw new TypeError('username must be a nonempty string')
   if (!Number.isInteger(gameid) || gameid < 0 || gameid > 8191) {
     throw new TypeError('gameid must be an integer between 0 and 8191')
   }
-  if (typeof altitude !== 'number' || !(altitude >= 0)) throw new TypeError('altitude must be a nonnegative number')
-  if (typeof rank !== 'number' || !(rank >= 0)) throw new TypeError('rank must be a nonnegative number')
+  if (typeof altitude !== 'number' || !(altitude >= 0))
+    throw new TypeError('altitude must be a nonnegative number')
+  if (typeof rank !== 'number' || !(rank >= 0))
+    throw new TypeError('rank must be a nonnegative number')
   return {
     id,
     username,
@@ -449,6 +454,7 @@ export function rivalAltitudeAt(elapsedSec: number): number {
 
 /** Approximate rank from altitude, matching the observed altitude/rank slope. */
 export function rivalRankAt(altitude: number): number {
-  if (typeof altitude !== 'number' || !(altitude >= 0)) throw new TypeError('altitude must be nonnegative')
+  if (typeof altitude !== 'number' || !(altitude >= 0))
+    throw new TypeError('altitude must be nonnegative')
   return 1 + 0.085 * Math.max(0, altitude - 4.79)
 }

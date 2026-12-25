@@ -18,7 +18,7 @@ import {
   rivalRankAt,
   scheduleRivalStream,
 } from './qp-rival'
-import { detectReplayEndReason } from './replay-end'
+import { detectReplayEndReason, isLossReason } from './replay-end'
 import { buildMockGameEnd, buildMockMultiGameEnd, type MockGameEnd } from './result'
 
 /** Experimental, in-memory Ribbon subset; room and game payloads are mock shapes. */
@@ -44,14 +44,19 @@ export interface RibbonOptions {
   authenticate?: (token: string) => RibbonUser | null
   maxPacketBytes?: number
   maxRoomSize?: number
+  /**
+   * Receives one line per Ribbon command received or sent, for debugging a
+   * match. Payloads are truncated; replay frames are summarised by size.
+   */
+  trace?: (line: string) => void
   /** Opt in to unverified engine-fallback game.ready/start, without simulation. */
   experimentalGameSetup?: boolean
   /** Start one Zenith match for the eligible players in the Quick Play lobby. */
   sharedQuickPlay?: boolean
   /**
    * Opt-in local self-reported garbage experiment. Requires
-   * experimentalGameSetup; only 2 original active players in a non-system
-   * custom room become eligible. This is a client self-report and is
+   * experimentalGameSetup; the original active players of a non-system
+   * custom room with at least 2 of them become eligible. This is a client self-report and is
    * cheat-able: the server never claims authoritative attack validation.
    */
   experimentalSelfReportedAttacks?: boolean
@@ -164,6 +169,9 @@ interface Room {
     active: Set<Connection>
     /** Recognized self-reported losses in order, for 3..16 FFA ranking. */
     eliminated: Connection[]
+    /** When the match was created and when each eliminated player lost (`performance.now()`). */
+    startedAt?: number
+    lostAt?: Map<Connection, number>
     /** Each pair remains eligible only until its first scope or scope stop. */
     early: Map<Connection, Set<Connection>>
     quickPlay?: {
@@ -173,6 +181,20 @@ interface Room {
       viewers: Set<Connection>
       history: Map<Connection, { bytes: number; packets: Uint8Array[] }>
       altitude: Map<Connection, number>
+    }
+    /**
+     * Custom rooms only: what a member who joined after the start needs to
+     * watch the match. `players` are the `game.ready` entries, `history` the
+     * replay frames each player has sent so far, and `viewers` the members
+     * watching, each with the boards that entered its view with their history.
+     * `present` are the members who were in the room at the start and so
+     * received `game.ready`; everyone else must ask to watch first.
+     */
+    spectate?: {
+      present: Set<Connection>
+      players: Map<Connection, unknown>
+      history: Map<Connection, { bytes: number; packets: Uint8Array[] }>
+      viewers: Map<Connection, Set<Connection>>
     }
     /** Match-scoped self-reported garbage for custom 1v1 and shared Quick Play. */
     attack?: {
@@ -471,7 +493,23 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       // A broken recipient must not affect the sender or other recipients.
     }
   }
+  const trace = options.trace
+  function traceLine(direction: '<-' | '->', c: Connection, cmd: number, data: unknown) {
+    if (!trace) return
+    let body: string
+    try {
+      body =
+        data instanceof Uint8Array
+          ? `<${data.length} bytes>`
+          : (JSON.stringify(data) ?? 'undefined')
+    } catch {
+      body = '<unserialisable>'
+    }
+    if (body.length > 240) body = `${body.slice(0, 240)}…`
+    trace(`${direction} ${c.user?.username ?? '?'} ${cmd} ${body}`)
+  }
   function send(c: Connection, command: number, data: unknown) {
+    traceLine('->', c, command, data)
     if (c.sent >= MAX_ID) {
       try {
         c.socket.close(1008, 'Message sequence exhausted')
@@ -496,6 +534,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     }
   }
   function sendReplay(member: Connection, payload: Uint8Array): boolean {
+    traceLine('->', member, payload[0] ?? 0, payload.subarray(1))
     if (member.sent >= MAX_ID) {
       safeClose(member, 1008, 'Message sequence exhausted')
       return false
@@ -527,7 +566,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     return current()
   }
   function rememberQpReplay(
-    qp: NonNullable<NonNullable<Room['match']>['quickPlay']>,
+    qp: { history: Map<Connection, { bytes: number; packets: Uint8Array[] }> },
     member: Connection,
     payload: Uint8Array,
   ) {
@@ -613,10 +652,21 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     const match = room.match
     if (!options.experimentalGameSetup || !room.playing || !match?.attack) return []
     if (!match.active.has(sender) || !room.members.has(sender)) return []
-    if (!match.quickPlay && (match.gameids.size !== 2 || match.active.size !== 2)) return []
-    return [...match.gameids].filter(
+    const opponents = [...match.gameids].filter(
       ([conn]) => conn !== sender && match.active.has(conn) && room.members.has(conn),
     )
+    if (match.quickPlay || match.gameids.size <= 2) return opponents
+    // Custom free-for-all: each player attacks one opponent, the next living
+    // player after it in roster order. Sending every attack to every
+    // opponent would multiply the garbage by the size of the room.
+    const roster = [...match.gameids.keys()]
+    const from = roster.indexOf(sender)
+    for (let step = 1; step < roster.length; step++) {
+      const next = roster[(from + step) % roster.length]!
+      const found = opponents.find(([conn]) => conn === next)
+      if (found) return [found]
+    }
+    return []
   }
   function handleSelfReportedAttack(c: Connection, room: Room, data: unknown) {
     const match = room.match
@@ -697,6 +747,11 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     if (!match.finalStats) match.finalStats = new Map()
     match.finalStats.set(c, report)
   }
+  function eliminate(match: NonNullable<Room['match']>, c: Connection) {
+    if (match.eliminated.includes(c)) return
+    match.eliminated.push(c)
+    match.lostAt?.set(c, performance.now())
+  }
   // Merge stored self-reported stats into a mock result before broadcast.
   // Players without a report keep zero placeholders. Must run before the
   // match transition clears room.match.
@@ -709,8 +764,24 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         if (typeof id === 'string') statsById.set(id.toLowerCase(), stats)
       }
     }
+    // Time survived: from the match being created (a few seconds before the
+    // countdown ends) to the player's recorded loss, or to now for the
+    // winner and for the loss that is ending the match.
+    const match = room.match
+    const lifetimeById = new Map<string, number>()
+    if (match?.startedAt !== undefined) {
+      const now = performance.now()
+      for (const conn of match.gameids.keys()) {
+        const id = conn.user?.id
+        if (typeof id !== 'string') continue
+        const end = match.lostAt?.get(conn) ?? now
+        lifetimeById.set(id.toLowerCase(), Math.max(0, Math.round(end - match.startedAt)))
+      }
+    }
     for (const board of [result.leaderboard, result.scoreboard]) {
       for (const entry of board) {
+        const lifetime = lifetimeById.get(entry.id.toLowerCase())
+        if (lifetime !== undefined) entry.lifetime = lifetime
         const stats = statsById.get(entry.id.toLowerCase())
         if (!stats) continue
         entry.stats = {
@@ -791,12 +862,13 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     }
     return current() && room.members.has(c)
   }
-  // The Quick Play roster changes during a round. Players whose target
-  // listener is running get the current opponents again, so a late entrant
-  // can be attacked and an eliminated player stops absorbing garbage.
+  // The roster of a Quick Play round or a custom free-for-all changes while
+  // it runs. Players whose target listener is running get their current
+  // opponents again, so a late entrant can be attacked and an eliminated
+  // player stops absorbing garbage.
   function refreshAttackTargets(room: Room, match: NonNullable<Room['match']>) {
     const attack = match.attack
-    if (!attack || !match.quickPlay) return
+    if (!attack || (!match.quickPlay && match.gameids.size <= 2)) return
     for (const member of [...attack.targetReady]) {
       if (room.match !== match || !room.playing) return
       if (!match.active.has(member) || !room.members.has(member)) continue
@@ -1125,6 +1197,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
     send(c, command, { success: false, error: reason })
   }
   function command(c: Connection, cmd: number, data: any, rawPayload?: Uint8Array) {
+    traceLine('<-', c, cmd, data === undefined && rawPayload ? rawPayload : data)
     if (cmd === 210) {
       if (c.user) return fail(c, cmd, 'Already authorized')
       const token = typeof data?.token === 'string' ? data.token : ''
@@ -1297,6 +1370,50 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       return
     }
     if (!room) return fail(c, cmd, 'Not in a room')
+    if (cmd === 53 && options.experimentalGameSetup && room.system !== 'qp') {
+      // A member who joined a custom room after the start asks to watch the
+      // match in progress. The client's game.spectate handler dereferences the
+      // payload without checking it, so a request that cannot be served gets
+      // no reply rather than a failure object.
+      const match = room.match
+      const spectate = match?.spectate
+      if (!room.playing || !match || !spectate) return
+      if (match.active.has(c) || spectate.viewers.has(c)) return
+      // A board whose replay prefix outgrew the limit cannot be reconstructed.
+      const available = [...spectate.players].filter(
+        ([member]) =>
+          match.active.has(member) &&
+          room.members.has(member) &&
+          (spectate.history.get(member)?.bytes ?? 0) <= MAX_QP_REPLAY_HISTORY_BYTES,
+      )
+      // Same sequence as a late Quick Play viewer: an empty spectator view,
+      // then each board entering (63) followed by its replay prefix. A board
+      // listed in the spectate payload itself would wait for a full engine
+      // state, which only an authoritative server could supply; a board that
+      // enters starts at frame 0 and catches up through its replay.
+      const current = matchGuard(room, match, true)
+      const attached = new Set<Connection>()
+      spectate.viewers.set(c, attached)
+      if (
+        !send(c, 53, {
+          players: [],
+          match: { rb: { type: 'elimination' }, rrb: { type: 'elimination', scoreboard: [] } },
+        })
+      ) {
+        spectate.viewers.delete(c)
+        return
+      }
+      for (const [member, player] of available) {
+        if (!current() || !room.members.has(c)) return
+        if (!match.active.has(member) || !send(c, 63, { player })) continue
+        attached.add(member)
+        for (const payload of spectate.history.get(member)?.packets ?? []) {
+          if (!current() || !room.members.has(c) || !match.active.has(member)) break
+          if (!sendReplay(c, payload)) break
+        }
+      }
+      return
+    }
     if (cmd === 53) {
       if (!options.experimentalGameSetup || room.system !== 'qp')
         return fail(c, cmd, 'Unsupported command')
@@ -1873,6 +1990,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           gameids: new Map(players.map((member, index) => [member, index + firstGameId])),
           active: new Set(players),
           eliminated: [],
+          startedAt: performance.now(),
+          lostAt: new Map(),
           early: new Map(
             players.map((recipient) => [
               recipient,
@@ -1912,14 +2031,28 @@ export function createRibbonServer(options: RibbonOptions = {}) {
             })
           }
         }
-        // 1v1 self-reported attacks: game setup, non-system room, exactly 2
+        // Self-reported attacks: game setup, non-system room, at least 2
         // original players. The flag is accepted for back-compat but no
-        // longer required. Default, 1-player, >=3 and QP keep the stock
-        // ready shape with hasgarbage but no attack routing. Intentional
-        // limit: the bridge is cheat-able client self-report, never
-        // authoritative.
-        const attackEligible = room.system !== 'qp' && players.length === 2
+        // longer required. With 3 or more players each one targets the next
+        // living player in roster order. Solo and QP keep the stock ready
+        // shape without this routing. Intentional limit: the bridge is
+        // cheat-able client self-report, never authoritative.
+        const attackEligible = room.system !== 'qp' && players.length >= 2
         if (attackEligible && match) match.attack = makeAttackState()
+        if (match && setup && room.system !== 'qp') {
+          const ready = setup.ready.players as { userid?: unknown }[]
+          match.spectate = {
+            present: new Set(room.members),
+            players: new Map(
+              players.flatMap((member) => {
+                const entry = ready.find((player) => player.userid === member.user!.id)
+                return entry ? [[member, entry] as const] : []
+              }),
+            ),
+            history: new Map(),
+            viewers: new Map(),
+          }
+        }
       }
       const wasPlaying = room.playing
       room.generation = Symbol()
@@ -2003,6 +2136,9 @@ export function createRibbonServer(options: RibbonOptions = {}) {
       if (!match.active.has(target)) return
       if (match.quickPlay) {
         if (!match.quickPlay.viewers.has(c)) return
+      } else if (match.spectate?.viewers.has(c)) {
+        // A late spectator's boards start from their replayed prefix.
+        if (!match.spectate.viewers.get(c)!.has(target)) return
       } else if (!match.active.has(c) || !eligible?.delete(target)) return
       send(c, 65, { gameid: data, data: 'early' })
       return
@@ -2146,7 +2282,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           // forfeit one-shot slots (the native terminal may arrive after the
           // synthetic 67). Expected fan-out ordering is 67 -> 57 -> 138.
           match.active.delete(c)
-          if (!match.eliminated.includes(c)) match.eliminated.push(c)
+          eliminate(match, c)
           dropEarlyPairs(match, c)
           const forfeiterGameid = match.gameids.get(c)
           retireMatch(
@@ -2187,7 +2323,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         // the single synthetic relay, grant one relay-only forfeit frame while
         // playing, and continue the match with no 57 and no lobby update.
         match.active.delete(c)
-        if (!match.eliminated.includes(c)) match.eliminated.push(c)
+        eliminate(match, c)
         dropEarlyPairs(match, c)
         if (!room.forfeitGrace) room.forfeitGrace = new Map()
         room.forfeitGrace.set(c, { gameid })
@@ -2200,6 +2336,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           },
           matchGuard(room, match, true),
         )
+        refreshAttackTargets(room, match)
         return
       }
       // Fallback retirement: no winner or match result.
@@ -2300,8 +2437,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           attack && !attack.targetAssigned.has(c)
             ? detectReplayEndReason(rawPayload!.subarray(1))
             : undefined
-        if (terminal !== 'topout' && terminal !== 'forfeit')
-          maybeAssignAttackTarget(c, room, rawPayload)
+        if (!isLossReason(terminal)) maybeAssignAttackTarget(c, room, rawPayload)
         // Delivery can synchronously re-enter and abort or replace the match.
         if (room.match !== matchBeforeTarget || !room.playing) return
       }
@@ -2349,7 +2485,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
             ffaGid === ffa.gameids.get(c)
               ? detectReplayEndReason(rawPayload!.subarray(1))
               : undefined
-          if (ffaReason === 'topout' || ffaReason === 'forfeit') {
+          if (isLossReason(ffaReason)) {
             const ffaGuardBefore = matchGuard(room, ffa, true)
             const eliminatedAfter = ffa.eliminated.includes(c)
               ? [...ffa.eliminated]
@@ -2410,7 +2546,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
               if (!ffaGuardBefore()) return
               // Full state transition before any socket send.
               ffa.active.delete(c)
-              if (!ffa.eliminated.includes(c)) ffa.eliminated.push(c)
+              eliminate(ffa, c)
               dropEarlyPairs(ffa, c)
               retireMatch(
                 room,
@@ -2432,10 +2568,15 @@ export function createRibbonServer(options: RibbonOptions = {}) {
             }
             // Non-final (or invalid ranking): elimination before relay, no 57.
             ffa.active.delete(c)
-            if (!ffa.eliminated.includes(c)) ffa.eliminated.push(c)
+            eliminate(ffa, c)
             dropEarlyPairs(ffa, c)
             const current = matchGuard(room, ffa, true)
-            relayReplay(room, c, rawPayload!, current, (member) => ffa.early.get(member)?.delete(c))
+            if (
+              relayReplay(room, c, rawPayload!, current, (member) =>
+                ffa.early.get(member)?.delete(c),
+              )
+            )
+              refreshAttackTargets(room, ffa)
             return
           }
         }
@@ -2448,7 +2589,7 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           replayGameId(rawPayload!.subarray(1)) === match.gameids.get(c)
             ? detectReplayEndReason(rawPayload!.subarray(1))
             : undefined
-        const selfReportedLoss = terminalReason === 'topout' || terminalReason === 'forfeit'
+        const selfReportedLoss = isLossReason(terminalReason)
         let result: ReturnType<typeof buildMockGameEnd> | undefined
         let retired = false
         if (room.system === 'qp' && terminalReason != null) {
@@ -2488,6 +2629,8 @@ export function createRibbonServer(options: RibbonOptions = {}) {
         }
         if (match?.quickPlay && terminalReason === undefined && cmd !== 67)
           rememberQpReplay(match.quickPlay, c, rawPayload!)
+        else if (match?.spectate && match.active.has(c) && terminalReason == null && cmd === 62)
+          rememberQpReplay(match.spectate, c, rawPayload!)
         const generation = room.generation
         const current = () =>
           rooms.get(room.id) === room &&
@@ -2499,6 +2642,13 @@ export function createRibbonServer(options: RibbonOptions = {}) {
           if (!current()) return
           if (member === c || !room.members.has(member)) continue
           if (match?.quickPlay && !match.quickPlay.viewers.has(member)) continue
+          // A late spectator gets a board's live frames only after its prefix.
+          if (
+            match?.spectate &&
+            !match.spectate.present.has(member) &&
+            !match.spectate.viewers.get(member)?.has(c)
+          )
+            continue
           if (!sendReplay(member, rawPayload!)) match?.early.get(member)?.delete(c)
         }
         if (!retired && match && room.system === 'qp' && terminalReason != null && current())

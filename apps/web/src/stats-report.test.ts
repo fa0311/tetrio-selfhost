@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { parseSelfReportedStats, SELF_REPORTED_STATS_TAG } from '@tetrio-selfhost/compatible-api/stats-report'
+import {
+  parseSelfReportedStats,
+  SELF_REPORTED_STATS_TAG,
+} from '@tetrio-selfhost/compatible-api/stats-report'
 
 const valid = (): unknown[] => [SELF_REPORTED_STATS_TAG, 2, 12.5, 1.2, 345.6, 3, 45, 41]
 
@@ -17,9 +20,7 @@ describe('parseSelfReportedStats', () => {
   })
 
   test('accepts boundary values and normalizes -0', () => {
-    expect(
-      parseSelfReportedStats([SELF_REPORTED_STATS_TAG, 0, 0, 0, 0, 0, 0, 0]),
-    ).toEqual({
+    expect(parseSelfReportedStats([SELF_REPORTED_STATS_TAG, 0, 0, 0, 0, 0, 0, 0])).toEqual({
       gameId: 0,
       apm: 0,
       pps: 0,

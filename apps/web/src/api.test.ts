@@ -338,7 +338,11 @@ describe('mock HTTP API', () => {
   describe('auth body bounds', () => {
     const MAX_BODY_BYTES = 64 * 1024
     const MAX_BODY_CHUNKS = 65536
-    const tooLargeShape = { success: false, error: { msg: 'Request body too large' }, errors: [{ msg: 'Request body too large' }] }
+    const tooLargeShape = {
+      success: false,
+      error: { msg: 'Request body too large' },
+      errors: [{ msg: 'Request body too large' }],
+    }
     const postStream = (
       app: ReturnType<typeof create>,
       path: string,
@@ -449,7 +453,7 @@ describe('mock HTTP API', () => {
       expect(await response.json()).toEqual({
         success: false,
         error: { msg: 'Invalid request body' },
-            errors: [{ msg: 'Invalid request body' }],
+        errors: [{ msg: 'Invalid request body' }],
       })
       expect(cancelled).toBe(true)
       expect(stream.locked).toBe(false)
@@ -528,7 +532,7 @@ describe('mock HTTP API', () => {
       expect(await join.json()).toEqual({
         success: false,
         error: { msg: 'Invalid username' },
-            errors: [{ msg: 'Invalid username' }],
+        errors: [{ msg: 'Invalid username' }],
       })
       const authPrefix = '{"username":"u","password":"'
       const authSuffix = '"}'
@@ -665,7 +669,7 @@ describe('mock HTTP API', () => {
       expect(await hostile.json()).toEqual({
         success: false,
         error: { msg: 'Invalid request body' },
-            errors: [{ msg: 'Invalid request body' }],
+        errors: [{ msg: 'Invalid request body' }],
       })
       // Null/empty body stays a 400 with no user created.
       const emptyBody = await app.request('http://localhost/api/users/anonymousJoin', {
@@ -785,7 +789,7 @@ describe('mock HTTP API', () => {
         expect(await response.json()).toEqual({
           success: false,
           error: { msg: 'Invalid request body' },
-            errors: [{ msg: 'Invalid request body' }],
+          errors: [{ msg: 'Invalid request body' }],
         })
       }
       const exact = new Uint8Array(MAX_BODY_BYTES)
@@ -804,7 +808,7 @@ describe('mock HTTP API', () => {
       expect(await response.json()).toEqual({
         success: false,
         error: { msg: 'Invalid request body' },
-            errors: [{ msg: 'Invalid request body' }],
+        errors: [{ msg: 'Invalid request body' }],
       })
     })
     test('rejects a real oversized loopback request and accepts a small follow-up', async () => {
