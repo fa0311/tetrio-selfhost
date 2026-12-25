@@ -113,8 +113,9 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const oidc = readOidcOptions(process.env)
   const database = openDatabase(resolve(dir, 'selfhost.sqlite'))
+  let server: ReturnType<typeof startServer>
   try {
-    startServer(undefined, port, true, {
+    server = startServer(undefined, port, true, {
       hostname: process.env.TETRIO_SELFHOST_HOST,
       oidc: oidc && { ...oidc, store: database.oidc },
       localOrigin: origin,
@@ -125,11 +126,22 @@ export async function main(argv = process.argv.slice(2)) {
       allowedOrigins,
       roomStore: database.rooms,
       soloStore: database.solo,
+      traceRibbon: process.env.TETRIO_SELFHOST_TRACE === '1',
     })
   } catch (error) {
     database.close()
     throw error
   }
+  // As PID 1 in a container the process gets no default signal action, so
+  // without a handler `docker stop` waits out its timeout and kills it.
+  const shutdown = () => {
+    void server.stop(true).finally(() => {
+      database.close()
+      process.exit(0)
+    })
+  }
+  process.once('SIGTERM', shutdown)
+  process.once('SIGINT', shutdown)
   console.log(`Local experimental server: ${origin}`)
   if (allowedOrigins.length > 0)
     console.warn(`Trusted extra browser origins: ${allowedOrigins.join(', ')}`)
@@ -179,6 +191,8 @@ export interface ServerOptions {
    */
   experimentalZenithStandardMods?: boolean
   localOrigin?: string
+  /** Log every Ribbon command received or sent (`TETRIO_SELFHOST_TRACE=1`). */
+  traceRibbon?: boolean
   /** Upstream origin for on-demand asset fetches; defaults to https://tetr.io. */
   upstream?: string
   /**
@@ -344,6 +358,7 @@ export function startServer(
   app.route('/', frontend)
   const ribbon = createRibbonServer({
     roomStore: options.roomStore,
+    trace: options.traceRibbon ? (line) => console.log(`ribbon ${line}`) : undefined,
     experimentalGameSetup,
     sharedQuickPlay: true,
     experimentalSelfReportedAttacks: experimentalGameSetup,

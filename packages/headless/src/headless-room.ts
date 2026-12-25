@@ -148,7 +148,17 @@ export async function connectHeadlessRoom(
   let state: State = { phase: 'hello' }
   let sequence = 0
   let quickPlay: QuickPlayStatus | undefined
-  let rival: { gameId: number; game: HeadlessRoomGame; hasSnapshot: boolean } | undefined
+  // The rival is followed from the lobby too: a round can already be running
+  // when this player enters it, and the server does not repeat its board.
+  let rival:
+    | {
+        gameId: number
+        game: HeadlessRoomGame
+        hasSnapshot: boolean
+        status: NonNullable<NonNullable<HeadlessRoomStatus['quickPlay']>['rival']>
+      }
+    | undefined
+  let rivalSetup: object | undefined
   let entry:
     | {
         mods: readonly HeadlessQuickPlayMod[]
@@ -264,41 +274,51 @@ export async function connectHeadlessRoom(
               : [],
             scoreboard: [],
             submitted: false,
+            ...(rival && { rival: rival.status }),
           }
-          rival = undefined
           await begin(setup)
-        } else if (quickPlay && state.phase === 'playing' && player.userid === RIVAL_BOT_USERID) {
-          const current = state
+        } else if (player.userid === RIVAL_BOT_USERID) {
           const setup = gameSetup(player)
+          const pending = (rivalSetup = setup)
+          rival = undefined
+          if (quickPlay) quickPlay = { ...quickPlay, rival: undefined }
           const game = await engine.createRoomGame(setup.options)
-          if (state === current) {
-            rival = { gameId: setup.gameId, game, hasSnapshot: false }
-            quickPlay = { ...quickPlay, rival: { gameId: setup.gameId, ended: false } }
+          if (rivalSetup === pending) {
+            rival = {
+              gameId: setup.gameId,
+              game,
+              hasSnapshot: false,
+              status: { gameId: setup.gameId, ended: false },
+            }
+            if (quickPlay) quickPlay = { ...quickPlay, rival: rival.status }
           }
         }
         break
       }
       case 61: {
-        if (quickPlay && state.phase === 'playing') {
-          const { sb } = record(codec.decode(bytes))
-          if (Array.isArray(sb)) quickPlay = { ...quickPlay, scoreboard: sb }
+        if (!isQuickPlay) return
+        const { sb } = record(codec.decode(bytes))
+        if (!Array.isArray(sb)) return
+        // The server empties the scoreboard when it retires a round.
+        if (!sb.length && state.phase !== 'playing') {
+          rival = undefined
+          rivalSetup = undefined
         }
+        if (quickPlay && state.phase === 'playing') quickPlay = { ...quickPlay, scoreboard: sb }
         break
       }
       case 62: {
-        if (!quickPlay || !rival?.hasSnapshot || state.phase !== 'playing') return
+        if (!rival?.hasSnapshot) return
         const replay = record(codec.decode(bytes))
         if (replay.gameid === rival.gameId && Array.isArray(replay.frames)) {
           const state = rival.game.playReplayPacket(replay)
-          quickPlay = {
-            ...quickPlay,
-            rival: { gameId: rival.gameId, state, ended: !state.playing },
-          }
+          rival.status = { gameId: rival.gameId, state, ended: !state.playing }
+          if (quickPlay) quickPlay = { ...quickPlay, rival: rival.status }
         }
         break
       }
       case 65: {
-        if (!quickPlay || !rival || state.phase !== 'playing') return
+        if (!rival) return
         const { gameid, data: snapshot } = record(codec.decode(bytes))
         if (
           gameid === rival.gameId &&
@@ -307,10 +327,8 @@ export async function connectHeadlessRoom(
         ) {
           const state = rival.game.restoreReplayState(snapshot)
           rival.hasSnapshot = true
-          quickPlay = {
-            ...quickPlay,
-            rival: { gameId: rival.gameId, state, ended: !state.playing },
-          }
+          rival.status = { gameId: rival.gameId, state, ended: !state.playing }
+          if (quickPlay) quickPlay = { ...quickPlay, rival: rival.status }
         }
         break
       }

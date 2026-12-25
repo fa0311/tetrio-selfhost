@@ -347,7 +347,8 @@ export function patchInviteLinkOrigin(source: string): {
 /**
  * Experimental local-only Quick Play results fallback for selfhost practice UI.
  * Replaces only the `new Promise(...)` expression awaited in
- * the known Zenith result handler (`er(e,t)`, `ir(e,t)`, or `tr(e,t)`)
+ * the Zenith result handler (an async `(game, room)` declaration, whatever
+ * the build's minifier named it)
  * with a local-only fallback that reuses the real local `e.replay.results`
  * when `game.submit` is unavailable. The self-hosted client reports
  * `submitted:false` for Zenith games, including on custom domains.
@@ -359,10 +360,15 @@ export function patchQuickPlayResultFallback(source: string): {
   applied: boolean
 } {
   const unchanged = { code: source, applied: false as const }
-  const TARGET_AWAIT = 'await new Promise((e=>{t._submitResolve=e}))'
-  const TARGET_NEW = 'new Promise((e=>{t._submitResolve=e}))'
-  const REPLACEMENT_NEW =
-    'new Promise((resolve=>{t._submitResolve=resolve;if(location.hostname!=="tetr.io"&&e?.options?.zenith===true)setTimeout(()=>{if(t._submitResolve!==resolve)return;const x=e.replay?.results;if(x?.stats&&x?.aggregatestats)t.HasSubmitted({xp:0,ranks:null,ally:null,submitted:false,record:{gamemode:"zenith",results:x,extras:{zenith:{mods:e.options.zenith_mods??[],peakPos:0,finalPos:0}}}})},1000)}))'
+  // Minified identifiers change with every upstream build, so only the shape
+  // is pinned: `await new Promise((x=>{room._submitResolve=x}))`.
+  const ID = '[A-Za-z_$][\\w$]*'
+  const targets = [
+    ...source.matchAll(
+      new RegExp(`await (new Promise\\(\\((${ID})=>\\{(${ID})\\._submitResolve=\\2\\}\\)\\))`, 'g'),
+    ),
+  ]
+  if (targets.length === 0) return unchanged
   let program: unknown
   try {
     const parsed = parseSync('client.js', source)
@@ -371,125 +377,71 @@ export function patchQuickPlayResultFallback(source: string): {
   } catch {
     return unchanged
   }
-  const legacyHandlers: AstNode[] = []
-  const renamedHandlers: AstNode[] = []
-  const visitFunctions = (value: unknown, seen: Set<object>): void => {
+  // Text inside comments and strings matches the pattern but is not code.
+  const awaits = new Set<number>()
+  const collectAwaits = (value: unknown, seen: Set<object>): void => {
     if (!value || typeof value !== 'object' || seen.has(value)) return
     seen.add(value)
     if (Array.isArray(value)) {
-      for (const item of value) visitFunctions(item, seen)
+      for (const item of value) collectAwaits(item, seen)
       return
     }
     const node = value as AstNode
-    if (
-      node.type === 'FunctionDeclaration' &&
-      (node.async as unknown) === true &&
-      (node.id as AstNode | undefined)?.type === 'Identifier' &&
-      Array.isArray(node.params) &&
-      (node.params as AstNode[]).length === 2 &&
-      (node.params as AstNode[])[0]?.type === 'Identifier' &&
-      ((node.params as AstNode[])[0].name as unknown) === 'e' &&
-      (node.params as AstNode[])[1]?.type === 'Identifier' &&
-      ((node.params as AstNode[])[1].name as unknown) === 't'
-    ) {
-      const name = (node.id as AstNode).name
-      if (name === 'er') legacyHandlers.push(node)
-      if (name === 'ir' || name === 'tr') renamedHandlers.push(node)
-    }
-    for (const child of Object.values(node)) visitFunctions(child, seen)
+    if (node.type === 'AwaitExpression' && typeof node.start === 'number') awaits.add(node.start)
+    for (const child of Object.values(node)) collectAwaits(child, seen)
   }
-  visitFunctions(program, new Set())
-  const handlers = legacyHandlers.length ? legacyHandlers : renamedHandlers
-  if (handlers.length !== 1) return unchanged
-  const handler = handlers[0]
-  if (typeof handler.start !== 'number' || typeof handler.end !== 'number') return unchanged
-  if (!legacyHandlers.length) {
-    const name = (handler.id as AstNode).name
-    const transition = name === 'tr' ? 'er' : 'sr'
-    const stats = name === 'tr' ? 'Js' : 'ni'
-    const zenithPrefix =
-      `async function ${name}(e,t){${transition}.TRANSITION_LOCK=!0,document.body.classList.add("multiplextransitionlock"),t._Refresh();` +
-      `const n=Date.now(),s=${TARGET_AWAIT};s.stats&&${stats}.setZenithStats(s.stats),t.lastZenith=s,`
-    if (!source.startsWith(zenithPrefix, handler.start)) return unchanged
-  }
-  const unwrap = (node: AstNode): AstNode => {
-    let current = node
-    while (current?.type === 'ParenthesizedExpression') {
-      const inner = (current as AstNode).expression as AstNode | undefined
-      if (!inner || typeof inner !== 'object') break
-      current = inner
-    }
-    return current
-  }
-  const matches: { awaitNode: AstNode; newNode: AstNode }[] = []
-  const visitTargets = (value: unknown, seen: Set<object>): void => {
+  collectAwaits(program, new Set())
+  const real = targets.filter((match) => awaits.has(match.index as number))
+  if (real.length !== 1) return unchanged
+  const target = real[0] as RegExpMatchArray
+  const room = target[3] as string
+  const awaitStart = target.index as number
+  const awaitEnd = awaitStart + target[0].length
+  // The handler is the innermost function around the await. It must be an
+  // async declaration taking (game, room), so identical text in unrelated
+  // callbacks never applies.
+  let handler: AstNode | undefined
+  let awaitNode: AstNode | undefined
+  const visit = (value: unknown, seen: Set<object>): void => {
     if (!value || typeof value !== 'object' || seen.has(value)) return
     seen.add(value)
     if (Array.isArray(value)) {
-      for (const item of value) visitTargets(item, seen)
+      for (const item of value) visit(item, seen)
       return
     }
     const node = value as AstNode
-    if (node.type === 'AwaitExpression') {
-      const arg = node.argument as AstNode | undefined
+    if (typeof node.start === 'number' && typeof node.end === 'number') {
+      if (node.start > awaitStart || node.end < awaitEnd) return
       if (
-        arg?.type === 'NewExpression' &&
-        (arg.callee as AstNode | undefined)?.type === 'Identifier' &&
-        ((arg.callee as AstNode).name as unknown) === 'Promise' &&
-        Array.isArray(arg.arguments) &&
-        (arg.arguments as AstNode[]).length === 1
-      ) {
-        const inner = unwrap((arg.arguments as AstNode[])[0] as AstNode)
-        const params = inner.params as AstNode[] | undefined
-        const body = inner.body as AstNode | undefined
-        const statements = body && (body.body as AstNode[] | undefined)
-        const statement = statements?.length === 1 ? statements[0] : undefined
-        const expression = statement && (statement.expression as AstNode | undefined)
-        const left = expression && (expression.left as AstNode | undefined)
-        if (
-          inner.type === 'ArrowFunctionExpression' &&
-          params?.length === 1 &&
-          params[0]?.type === 'Identifier' &&
-          (params[0].name as unknown) === 'e' &&
-          body?.type === 'BlockStatement' &&
-          statement?.type === 'ExpressionStatement' &&
-          expression?.type === 'AssignmentExpression' &&
-          (expression.operator as unknown) === '=' &&
-          left?.type === 'MemberExpression' &&
-          !left.computed &&
-          (left.object as AstNode)?.type === 'Identifier' &&
-          ((left.object as AstNode).name as unknown) === 't' &&
-          (left.property as AstNode)?.type === 'Identifier' &&
-          ((left.property as AstNode).name as unknown) === '_submitResolve' &&
-          (expression.right as AstNode)?.type === 'Identifier' &&
-          ((expression.right as AstNode).name as unknown) === 'e' &&
-          typeof node.start === 'number' &&
-          typeof node.end === 'number' &&
-          typeof arg.start === 'number' &&
-          typeof arg.end === 'number' &&
-          source.slice(node.start, node.end) === TARGET_AWAIT &&
-          source.slice(arg.start, arg.end) === TARGET_NEW
-        )
-          matches.push({ awaitNode: node, newNode: arg })
-      }
+        node.type === 'FunctionDeclaration' ||
+        node.type === 'FunctionExpression' ||
+        node.type === 'ArrowFunctionExpression'
+      )
+        handler = node
+      if (node.type === 'AwaitExpression' && node.start === awaitStart && node.end === awaitEnd)
+        awaitNode = node
     }
-    for (const child of Object.values(node)) visitTargets(child, seen)
+    for (const child of Object.values(node)) visit(child, seen)
   }
-  visitTargets(program, new Set())
-  if (matches.length !== 1) return unchanged
-  const target = matches[0]
-  // The single target must live inside the verified handler declaration so
-  // identical text in other functions, strings, or comments never applies.
+  visit(program, new Set())
+  if (!handler || !awaitNode) return unchanged
+  const params = handler.params as AstNode[] | undefined
   if (
-    typeof target.awaitNode.start !== 'number' ||
-    typeof target.awaitNode.end !== 'number' ||
-    target.awaitNode.start < handler.start ||
-    target.awaitNode.end > handler.end
+    handler.type !== 'FunctionDeclaration' ||
+    (handler.async as unknown) !== true ||
+    !Array.isArray(params) ||
+    params.length !== 2 ||
+    params[0]?.type !== 'Identifier' ||
+    params[1]?.type !== 'Identifier' ||
+    (params[1].name as unknown) !== room
   )
     return unchanged
-  const start = target.newNode.start as number
-  const end = target.newNode.end as number
-  return { code: source.slice(0, start) + REPLACEMENT_NEW + source.slice(end), applied: true }
+  const game = params[0].name as string
+  // The replacement introduces `resolve` and `x`; neither may shadow a parameter.
+  if ([game, room].some((name) => name === 'resolve' || name === 'x')) return unchanged
+  const replacement = `new Promise((resolve=>{${room}._submitResolve=resolve;if(location.hostname!=="tetr.io"&&${game}?.options?.zenith===true)setTimeout(()=>{if(${room}._submitResolve!==resolve)return;const x=${game}.replay?.results;if(x?.stats&&x?.aggregatestats)${room}.HasSubmitted({xp:0,ranks:null,ally:null,submitted:false,record:{gamemode:"zenith",results:x,extras:{zenith:{mods:${game}.options.zenith_mods??[],peakPos:0,finalPos:0}}}})},1000)}))`
+  const start = awaitStart + 'await '.length
+  return { code: source.slice(0, start) + replacement + source.slice(awaitEnd), applied: true }
 }
 
 /**
@@ -516,25 +468,30 @@ export function patchSelfReportedAttackTap(source: string): {
   applied: boolean
 } {
   const unchanged = { code: source, applied: false as const }
-  const ANCHOR = 'for(const s of e.tm.GetTargets()){const i=++t.interactionid;'
-  const DECL_TEXT = 'const i=++t.interactionid;'
-  // Guarded tap inserted immediately after the first declaration. All names
-  // except `location`, `URL`, `r`, `w`, `u`, and `_dsh` already exist in the loop
-  // scope (`e` engine, `t` gsm, `n` amount, `s` target gameid, `i` iid).
-  const INSERT =
-    'try{if(location.hostname!=="tetr.io"&&e.iom.IsLocal()&&!e.c.IsServer()){' +
-    'const r=e.iom.replay._rollingTarget,w=r._ws;' +
-    'if(w&&w.readyState===1&&typeof w.url==="string"){' +
-    'const u=new URL(w.url);' +
-    'if(u.host===location.host&&u.protocol===(location.protocol==="https:"?"wss:":"ws:")&&u.pathname.indexOf("/ribbon/")===0){' +
-    'r.send("game.score",["dsh-attack-v1",s,n,i,t.garbageacknowledgements.incoming[s]??0,t.lastoffensive.x,t.lastoffensive.y,e.esm.frame])' +
-    '}}}}catch(_dsh){}'
   // Already tapped (or foreign tag): never double-insert.
   if (source.includes('dsh-attack-v1')) return unchanged
-  // Exact source anchor must occur exactly once; comments/strings that happen
-  // to contain it still fail closed below via the AST range check.
-  const firstAnchor = source.indexOf(ANCHOR)
-  if (firstAnchor === -1 || source.indexOf(ANCHOR, firstAnchor + 1) !== -1) return unchanged
+  // Minified identifiers change with every upstream build, so the anchor only
+  // pins the shape and captures the names: target gameid, engine, iid, gsm.
+  // It must occur exactly once; comments/strings that happen to contain it
+  // still fail closed below via the AST range check.
+  const ID = '[A-Za-z_$][\\w$]*'
+  const anchors = [
+    ...source.matchAll(
+      new RegExp(
+        `for\\(const (${ID}) of (${ID})\\.tm\\.GetTargets\\(\\)\\)\\{(const (${ID})=\\+\\+(${ID})\\.interactionid;)`,
+        'g',
+      ),
+    ),
+  ]
+  if (anchors.length !== 1) return unchanged
+  const anchor = anchors[0] as RegExpMatchArray
+  const ANCHOR = anchor[0]
+  const DECL_TEXT = anchor[3] as string
+  const targetName = anchor[1] as string
+  const engineName = anchor[2] as string
+  const iidName = anchor[4] as string
+  const gsmName = anchor[5] as string
+  const anchorStart = anchor.index as number
   let program: unknown
   try {
     const parsed = parseSync('client.js', source)
@@ -558,21 +515,51 @@ export function patchSelfReportedAttackTap(source: string): {
     }
     const node = value as AstNode
     if (
-      node.type === 'FunctionDeclaration' &&
-      (node.id as AstNode | undefined)?.type === 'Identifier' &&
-      ((node.id as AstNode).name as unknown) === 'l' &&
-      Array.isArray(node.params) &&
-      (node.params as AstNode[]).length === 1 &&
-      (node.params as AstNode[])[0]?.type === 'Identifier' &&
-      (((node.params as AstNode[])[0] as AstNode).name as unknown) === 'n'
+      (node.type === 'FunctionDeclaration' ||
+        node.type === 'FunctionExpression' ||
+        node.type === 'ArrowFunctionExpression') &&
+      typeof node.start === 'number' &&
+      typeof node.end === 'number' &&
+      node.start <= anchorStart &&
+      node.end >= anchorStart + ANCHOR.length
     )
       functions.push(node)
     for (const child of Object.values(node)) collectFunctions(child, seen)
   }
   collectFunctions(program, new Set())
-  if (functions.length !== 1) return unchanged
-  const fn = functions[0]
-  if (typeof fn.start !== 'number' || typeof fn.end !== 'number') return unchanged
+  // The attack function is the innermost function around the loop: a
+  // declaration whose single parameter is the outgoing amount.
+  const fn = functions.reduce<AstNode | undefined>(
+    (inner, node) => (!inner || (node.start as number) >= (inner.start as number) ? node : inner),
+    undefined,
+  )
+  const fnParams = fn?.params as AstNode[] | undefined
+  if (
+    !fn ||
+    fn.type !== 'FunctionDeclaration' ||
+    (fn.id as AstNode | undefined)?.type !== 'Identifier' ||
+    !Array.isArray(fnParams) ||
+    fnParams.length !== 1 ||
+    fnParams[0]?.type !== 'Identifier'
+  )
+    return unchanged
+  const amountName = fnParams[0].name as string
+  const names = [targetName, engineName, iidName, gsmName, amountName]
+  if (new Set(names).size !== names.length) return unchanged
+  // Locals of the inserted tap; a build that already uses one of these names
+  // for a captured variable would be shadowed, so fail closed.
+  if (names.some((name) => name.startsWith('$dsh'))) return unchanged
+  // Guarded tap inserted immediately after the first declaration. Every name
+  // other than `location`, `URL`, and the `$dsh*` locals already exists in
+  // the loop scope.
+  const INSERT =
+    `try{if(location.hostname!=="tetr.io"&&${engineName}.iom.IsLocal()&&!${engineName}.c.IsServer()){` +
+    `const $dshR=${engineName}.iom.replay._rollingTarget,$dshW=$dshR._ws;` +
+    'if($dshW&&$dshW.readyState===1&&typeof $dshW.url==="string"){' +
+    'const $dshU=new URL($dshW.url);' +
+    'if($dshU.host===location.host&&$dshU.protocol===(location.protocol==="https:"?"wss:":"ws:")&&$dshU.pathname.indexOf("/ribbon/")===0){' +
+    `$dshR.send("game.score",["dsh-attack-v1",${targetName},${amountName},${iidName},${gsmName}.garbageacknowledgements.incoming[${targetName}]??0,${gsmName}.lastoffensive.x,${gsmName}.lastoffensive.y,${engineName}.esm.frame])` +
+    '}}}}catch($dshE){}'
   const forOfs: AstNode[] = []
   const collectForOfs = (value: unknown, seen: Set<object>): void => {
     if (!value || typeof value !== 'object' || seen.has(value)) return
@@ -603,7 +590,7 @@ export function patchSelfReportedAttackTap(source: string): {
         (left.declarations as AstNode[]).length === 1 &&
         declarator?.type === 'VariableDeclarator' &&
         (declarator.id as AstNode | undefined)?.type === 'Identifier' &&
-        ((declarator.id as AstNode).name as unknown) === 's' &&
+        ((declarator.id as AstNode).name as unknown) === targetName &&
         (declarator.init as unknown) == null &&
         right?.type === 'CallExpression' &&
         Array.isArray(right.arguments) &&
@@ -614,7 +601,7 @@ export function patchSelfReportedAttackTap(source: string): {
         ((callee.property as AstNode).name as unknown) === 'GetTargets' &&
         calleeObject?.type === 'MemberExpression' &&
         !calleeObject.computed &&
-        isIdentifier(calleeObject.object, 'e') &&
+        isIdentifier(calleeObject.object, engineName) &&
         (calleeObject.property as AstNode)?.type === 'Identifier' &&
         ((calleeObject.property as AstNode).name as unknown) === 'tm' &&
         body?.type === 'BlockStatement' &&
@@ -626,13 +613,13 @@ export function patchSelfReportedAttackTap(source: string): {
         (first.declarations as AstNode[]).length === 1 &&
         firstDeclarator?.type === 'VariableDeclarator' &&
         (firstDeclarator.id as AstNode | undefined)?.type === 'Identifier' &&
-        ((firstDeclarator.id as AstNode).name as unknown) === 'i' &&
+        ((firstDeclarator.id as AstNode).name as unknown) === iidName &&
         init?.type === 'UpdateExpression' &&
         (init.operator as unknown) === '++' &&
         (init.prefix as unknown) === true &&
         target?.type === 'MemberExpression' &&
         !target.computed &&
-        isIdentifier(target.object, 't') &&
+        isIdentifier(target.object, gsmName) &&
         (target.property as AstNode)?.type === 'Identifier' &&
         ((target.property as AstNode).name as unknown) === 'interactionid' &&
         typeof node.start === 'number' &&
@@ -694,7 +681,7 @@ export function patchSelfReportedAttackTap(source: string): {
     return (
       (callee.property as AstNode)?.type === 'Identifier' &&
       ((callee.property as AstNode).name as unknown) === 'IsServer' &&
-      isIdentifier(object.object, 'e') &&
+      isIdentifier(object.object, engineName) &&
       (object.property as AstNode)?.type === 'Identifier' &&
       ((object.property as AstNode).name as unknown) === 'c' &&
       Array.isArray(args) &&
@@ -707,19 +694,18 @@ export function patchSelfReportedAttackTap(source: string): {
     const args = node.arguments as AstNode[] | undefined
     return (
       callee?.type === 'Identifier' &&
-      (callee.name as unknown) === '_' &&
       Array.isArray(args) &&
       args.length === 2 &&
       args[0]?.type === 'Identifier' &&
-      ((args[0] as AstNode).name as unknown) === 'n' &&
+      ((args[0] as AstNode).name as unknown) === amountName &&
       args[1]?.type === 'Identifier' &&
-      ((args[1] as AstNode).name as unknown) === 's'
+      ((args[1] as AstNode).name as unknown) === targetName
     )
   }
-  // Relevant `hasgarbage` gate lives in the enclosing `l(n)`.
+  // Relevant `hasgarbage` gate lives in the enclosing attack function.
   if (!contains(fn, isHasGarbage)) return unchanged
   // Server-vs-local branch lives inside the loop: an `if` testing
-  // `e.c.IsServer()` whose alternate reaches the local `_(n,s)` tap.
+  // `engine.c.IsServer()` whose alternate reaches the local `tap(amount, target)`.
   const ifs: AstNode[] = []
   {
     const seen = new Set<object>()

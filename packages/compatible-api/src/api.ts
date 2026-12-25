@@ -479,7 +479,23 @@ export function createApi(options: ApiOptions) {
   app.get('/users/:user', (c) => {
     const user = byName(c.req.param('user'))
     if (!user) return c.json({ success: false, error: { message: 'User not found' } }, 404)
-    return c.json({ success: true, data: publicUser(user) })
+    const data = publicUser(user)
+    return c.json({
+      success: true,
+      data,
+      // The game client's player card (opened by clicking a player in a room
+      // or on a results screen) reads `user`, not `data`, and dereferences
+      // these fields without checking them.
+      user: {
+        ...data,
+        ts: null,
+        friendCount: 0,
+        friendedYou: false,
+        badstanding: false,
+        records: {},
+        league: { tr: -1, rank: 'z', bestrank: 'z', gamesplayed: 0, gameswon: 0, standing: -1 },
+      },
+    })
   })
   app.get('/users/:user/summaries/:mode', (c) => {
     if (!byName(c.req.param('user')))

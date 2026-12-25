@@ -6,7 +6,10 @@
  * network-isolated, disposable local Chrome. A hostile source can itself
  * perform arbitrary actions; this adapter cannot make it safe.
  */
-import { parseObservedBotBoard, type ObservedBotBoard } from '@tetrio-selfhost/board-planner/bot-board'
+import {
+  parseObservedBotBoard,
+  type ObservedBotBoard,
+} from '@tetrio-selfhost/board-planner/bot-board'
 import type { PlayLActionCdp, PlayLReader } from './bot-play-l'
 
 /** Independent contract for a future tokenized reader. */

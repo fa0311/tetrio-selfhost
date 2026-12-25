@@ -80,6 +80,9 @@ nativeTest(
       try {
         const shared = await room.startQuickPlay()
         expect(shared.gameId).toBeGreaterThan(second.gameId!)
+        // START is per player: the peer enters the round that is already live.
+        expect(peer.status().phase).toBe('lobby')
+        await peer.startQuickPlay()
         for (
           let attempt = 0;
           attempt < 100 && !peer.status().quickPlay?.scoreboard.length;

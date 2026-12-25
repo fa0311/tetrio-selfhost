@@ -47,6 +47,20 @@ const EXACT_ON_DEMAND_RCD_PATHNAME = '/res/bgm/zenith.rcd'
 /** Exact sound descriptors already downloaded when the bootstrap atlas is requested. */
 const EXACT_ON_DEMAND_RSD_PATHNAMES = new Set(['/sfx/tetrio.aac.rsd', '/sfx/tetrio.opus.rsd'])
 /** Same-origin prefixes that must never be fetched via an on-demand redirect. */
+/** The browser requests the tab icon from the site root, outside `/res/`. */
+const EXACT_ON_DEMAND_FAVICON_PATHNAME = '/favicon.ico'
+
+/**
+ * The client injects whatever `/about/homebanner.html` returns into the home
+ * screen as HTML, without checking the status. Upstream serves promotional
+ * markup there, so the local server answers with a banner that renders
+ * nothing instead of a 404 body that would be rendered as text. The body is
+ * a comment rather than empty: the client's loader compares it with its
+ * initial empty string and never finishes loading when they are equal.
+ */
+const HOME_BANNER_PATHNAME = '/about/homebanner.html'
+const HOME_BANNER_BODY = '<!-- tetrio-selfhost: no home banner -->'
+
 const ON_DEMAND_REDIRECT_FORBIDDEN_PREFIX = /^\/(?:api|socket\.io|users|auth)(?:\/|$)/i
 
 /** Fail-closed raw check on an on-demand `Location` value before URL resolution. */
@@ -672,6 +686,7 @@ export function createFrontendProxy(options: FrontendProxyOptions) {
     if (!client && isPublicStyle(originalPathname)) return isPublicStyle(pathname)
     if (pathname === EXACT_ON_DEMAND_RCD_PATHNAME) return true
     if (EXACT_ON_DEMAND_RSD_PATHNAMES.has(pathname)) return true
+    if (pathname === EXACT_ON_DEMAND_FAVICON_PATHNAME) return true
     if (!/^\/(?:res|sfx|user-content\/avatars)\//.test(pathname)) return false
     // Already-public admissible media extensions only (case-sensitive, no `.rsd`/`.rcd` here).
     return /\.(?:css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|otf|fnt|json|webmanifest|mp3|ogg|wav|mp4|webm)$/.test(
@@ -839,6 +854,11 @@ export function createFrontendProxy(options: FrontendProxyOptions) {
           },
         })
     }
+    if (url.pathname === HOME_BANNER_PATHNAME)
+      return c.body(HOME_BANNER_BODY, 200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+      })
     const key = url.pathname + url.search
     if (key.length > ON_DEMAND_MAX_KEY_LENGTH) {
       console.warn(`Missing local resource: ${url.pathname.slice(0, 128)} (key too long)`)
@@ -852,6 +872,7 @@ export function createFrontendProxy(options: FrontendProxyOptions) {
     if (
       (!client && (isDocumentOrScript(url.pathname) || isPublicStyle(url.pathname))) ||
       onDemandAsset.test(key) ||
+      key === EXACT_ON_DEMAND_FAVICON_PATHNAME ||
       url.pathname === EXACT_ON_DEMAND_RCD_PATHNAME ||
       EXACT_ON_DEMAND_RSD_PATHNAMES.has(url.pathname)
     ) {

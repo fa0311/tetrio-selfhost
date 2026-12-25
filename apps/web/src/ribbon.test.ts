@@ -97,6 +97,69 @@ function client(server: ReturnType<typeof createRibbonServer>, token: string) {
   }
 }
 
+describe('late spectators in a custom room', () => {
+  // Minimal captured-style Replay extension: first 13 bits are the gameid.
+  const replay = (id: number, tail = 0x90) =>
+    new Uint8Array([0xc7, 5, 10, id >>> 5, (id & 31) << 3, 0, 0, tail])
+  const replays = (who: ReturnType<typeof client>) =>
+    who.messages.filter((m) => (m[0]! & 63) === 43 && m[4] === 62).map((m) => [...m.subarray(5)])
+
+  test('a member who joins mid-match can watch from the replayed prefix', () => {
+    const server = createRibbonServer({ experimentalGameSetup: true })
+    const a = client(server, '000000000000000000000001')
+    const b = client(server, '000000000000000000000002')
+    const late = client(server, '000000000000000000000003')
+    a.send(128, false)
+    const room = (a.commands().find((p) => p.command === 128)!.data as any).room.id
+    b.send(129, room)
+    a.send(132, null)
+    a.sendRaw(replay(1, 0x91))
+    b.sendRaw(replay(2, 0x92))
+    late.send(129, room)
+    // Frames sent before the late member asks to watch are not for it yet.
+    a.sendRaw(replay(1, 0x93))
+    expect(replays(late)).toEqual([])
+    late.send(53, null)
+    const decoded = late.messages
+      .filter((m) => (m[0]! & 63) === 43 && m[4] !== 62)
+      .map(decodeRibbonPacket)
+    // An empty spectator view, then each board entering with its prefix.
+    const spectate = decoded.find((p) => p.command === 53)!
+    expect((spectate.data as any).players).toEqual([])
+    expect((spectate.data as any).match.rrb.scoreboard).toEqual([])
+    expect(
+      decoded.filter((p) => p.command === 63).map((p) => (p.data as any).player.gameid),
+    ).toEqual([1, 2])
+    expect(replays(late)).toEqual([
+      [...replay(1, 0x91)],
+      [...replay(1, 0x93)],
+      [...replay(2, 0x92)],
+    ])
+    // Each board syncs from frame 0 when its scope opens.
+    late.send(68, 1)
+    expect(
+      late.messages
+        .filter((m) => (m[0]! & 63) === 43 && m[4] !== 62)
+        .map(decodeRibbonPacket)
+        .at(-1),
+    ).toMatchObject({
+      command: 65,
+      data: { gameid: 1, data: 'early' },
+    })
+    // Live frames follow the prefix.
+    a.sendRaw(replay(1, 0x94))
+    b.sendRaw(replay(2, 0x95))
+    expect(replays(late).slice(3)).toEqual([[...replay(1, 0x94)], [...replay(2, 0x95)]])
+    // A second request is ignored, and a player in the match cannot watch it.
+    const count = late.messages.length
+    late.send(53, null)
+    expect(late.messages.length).toBe(count)
+    const mine = a.messages.length
+    a.send(53, null)
+    expect(a.messages.length).toBe(mine)
+  })
+})
+
 describe('experimental early scope', () => {
   function setup(experimentalGameSetup = true) {
     const server = createRibbonServer({ experimentalGameSetup })
@@ -1038,8 +1101,11 @@ describe('experimental Quick Play lobby', () => {
     // Normal rooms keep the same explicit failure; the flag does not invent gameplay.
     const host = client(server, 'host')
     host.send(128, false)
+    // With no match to watch, a custom room does not answer game.spectate:
+    // the client's handler would crash on a failure object.
+    const before = host.commands().length
     host.send(53, null)
-    expect(host.commands().at(-1)?.data).toMatchObject({ error: 'Unsupported command' })
+    expect(host.commands().length).toBe(before)
     host.send(48, {})
     expect(host.commands().at(-1)?.data).toMatchObject({ error: 'Unsupported command' })
     expect(host.socket.closed).toBeUndefined()

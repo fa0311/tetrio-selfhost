@@ -18,7 +18,10 @@
 
 import { describe, expect, test } from 'bun:test'
 import { BOT_BOARD_COLS, BOT_BOARD_ROWS } from '@tetrio-selfhost/board-planner/bot-board'
-import { observedInitialXRange, planObservedInitialPiece } from '@tetrio-selfhost/board-planner/bot-piece-planner'
+import {
+  observedInitialXRange,
+  planObservedInitialPiece,
+} from '@tetrio-selfhost/board-planner/bot-piece-planner'
 import {
   PlayLStaticError,
   playOneObservedInitial,

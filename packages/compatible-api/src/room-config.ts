@@ -186,16 +186,7 @@ const ENUM_IDS: Record<string, readonly string[]> = {
     'stupid',
     'none',
   ],
-  bagtype: [
-    '7-bag',
-    '14-bag',
-    '7+1-bag',
-    '7+2-bag',
-    '7+x-bag',
-    'classic',
-    'pairs',
-    'total mayhem',
-  ],
+  bagtype: ['7-bag', '14-bag', '7+1-bag', '7+2-bag', '7+x-bag', 'classic', 'pairs', 'total mayhem'],
   kickset: ['SRS+', 'SRS', 'SRS-X', 'TETRA-X', 'NRS', 'ARS', 'ASC', 'none'],
   combotable: ['none', 'multiplier', 'classic guideline', 'modern guideline'],
   garbageblocking: ['combo blocking', 'limited blocking', 'none'],
@@ -262,11 +253,7 @@ function readEntry(entry: unknown): { index: unknown; value: unknown } {
     throw new TypeError('config entry must be an object')
   }
   const keys = Reflect.ownKeys(entry)
-  if (
-    keys.length !== 2 ||
-    !keys.includes('index') ||
-    !keys.includes('value')
-  ) {
+  if (keys.length !== 2 || !keys.includes('index') || !keys.includes('value')) {
     throw new TypeError('config entry must have exactly index and value')
   }
   const record = entry as Record<string, unknown>
@@ -323,10 +310,7 @@ function coercePresets(value: unknown): string {
  * out-of-range value. The returned state is detached from both the current
  * state and the input.
  */
-export function applyRoomConfigEntries(
-  current: RoomConfigState,
-  data: unknown,
-): RoomConfigState {
+export function applyRoomConfigEntries(current: RoomConfigState, data: unknown): RoomConfigState {
   if (!Array.isArray(data)) throw new TypeError('room config must be an array')
   if (data.length > MAX_ENTRIES) throw new RangeError('room config has too many entries')
   const draft: RoomConfigState = {

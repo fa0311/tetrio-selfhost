@@ -196,7 +196,7 @@ describe('loopback server integration', () => {
         await fetch(`http://127.0.0.1:${experimental.port}/js/tetrio.js`)
       ).text()
       expect(normalSource).toBe(source)
-      expect(patchedSource).toContain('location.hostname==="127.0.0.1"')
+      expect(patchedSource).toContain('location.hostname!=="tetr.io"')
       expect(patchedSource).toContain('submitted:false')
       expect(snapshot.scripts[0]!.source).toBe(source)
     } finally {
@@ -1132,9 +1132,9 @@ describe('loopback server integration', () => {
     try {
       // Helper: allowlisted origin proceeds despite scheme/host mismatch from
       // TLS termination; anything else still fails closed.
-      expect(isApiBrowserRequestAllowed('/api/users/me', `http://tunnel-host.example`, tunnel, [
-        tunnel,
-      ])).toBe(true)
+      expect(
+        isApiBrowserRequestAllowed('/api/users/me', `http://tunnel-host.example`, tunnel, [tunnel]),
+      ).toBe(true)
       expect(isApiBrowserRequestAllowed('/api/users/me', base, tunnel)).toBe(false)
       expect(
         isApiBrowserRequestAllowed('/api/users/me', `http://tunnel-host.example`, tunnel),

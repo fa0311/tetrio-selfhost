@@ -656,6 +656,17 @@ describe('malformed live data returns null', () => {
     }
   })
 
+  test('reports received garbage cells instead of rejecting the board', () => {
+    // The client stores received garbage as "gb" and dark garbage as "gbd".
+    const state = makeLiveState('initial') as Record<string, unknown>
+    const rows = state['board'] as unknown[][]
+    rows[39] = ['gb', 'gb', 'gb', null, 'gb', 'gb', 'gb', 'gb', 'gb', 'gb']
+    rows[38] = ['gbd', null, 'gbd', 'gbd', 'gbd', 'gbd', 'gbd', 'gbd', 'gbd', 'gbd']
+    const read = readWith(state) as { board: unknown[][] }
+    expect(read.board[39]).toEqual(['g', 'g', 'g', null, 'g', 'g', 'g', 'g', 'g', 'g'])
+    expect(read.board[38]).toEqual(['d', null, 'd', 'd', 'd', 'd', 'd', 'd', 'd', 'd'])
+  })
+
   test('rejects accessors and throwing data without invoking them', () => {
     // Board index getter is never called.
     let rowCalls = 0
@@ -778,9 +789,19 @@ describe('anchor uniqueness, scope, and conflicting tags', () => {
     }
   })
 
-  test('rejects an unknown constructor', () => {
-    const source = FIXTURE.replace('new v(', 'new q(')
-    expect(patchLocalBoardObservation(source, ORIGIN)).toEqual({ source, applied: false })
+  test('follows minifier renames of the class, parameter, and game variable', () => {
+    // 20261220 renamed the game class to `w`; later builds may rename more.
+    for (const source of [
+      FIXTURE.replace('new v(', 'new w('),
+      FIXTURE.replace('_AttachLocal(e)', '_AttachLocal(x)'),
+      FIXTURE.replace('const t=', 'const g=').replace('return t', 'return g'),
+    ]) {
+      const result = patchLocalBoardObservation(source, ORIGIN)
+      expect(result.applied).toBe(true)
+      expect(parseSync('client.js', result.source).errors).toEqual([])
+    }
+    const renamed = FIXTURE.replace('const t=', 'const g=').replace('return t', 'return g')
+    expect(patchLocalBoardObservation(renamed, ORIGIN).source).toContain('__dshSt=g.state')
   })
 
   test('ignores the anchor inside comments and string literals', () => {
@@ -798,7 +819,7 @@ describe('anchor uniqueness, scope, and conflicting tags', () => {
     const variants = [
       FIXTURE.replace('"keyboard"', '"gamepad"'),
       FIXTURE.replace('const t=', 'let t='),
-      FIXTURE.replace('_AttachLocal(e)', '_AttachLocal(x)'),
+      FIXTURE.replace('_AttachLocal(e)', '_AttachLocal(...e)'),
       FIXTURE.replace('_AttachLocal(e)', '_AttachLocal(e,m)'),
       FIXTURE.replace('this._socket}', 'this._socket2}'),
       FIXTURE.replace('});', '})'),

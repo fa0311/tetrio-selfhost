@@ -24,6 +24,10 @@ export interface OidcOptions {
 
 const lifetime = 300
 
+/** Name and message only: provider errors can carry the request and its code. */
+const describe = (error: unknown) =>
+  error instanceof Error ? `${error.name}: ${error.message}` : 'unknown error'
+
 function profileUsername(profile: Record<string, unknown>) {
   for (const value of [
     profile.preferred_username,
@@ -175,7 +179,8 @@ export function registerOidcRoutes(
         <p>Connecting to the sign-in server…</p>
         <script nonce="${scriptNonce}">location.replace(${destination})</script>
         <noscript>Enable JavaScript to sign in.</noscript>`)
-    } catch {
+    } catch (error) {
+      console.error('OIDC sign-in could not start:', describe(error))
       return failure('OIDC server unavailable', 502)
     }
   })
@@ -245,7 +250,9 @@ export function registerOidcRoutes(
           location.replace('/')
         </script>
         <noscript>Enable JavaScript to sign in.</noscript>`)
-    } catch {
+    } catch (error) {
+      // The browser only sees a generic failure; the cause belongs in the log.
+      console.error('OIDC callback failed:', describe(error))
       return failure()
     }
   })

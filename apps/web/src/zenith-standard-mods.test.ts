@@ -99,9 +99,9 @@ describe('zenith standard-mods flag gating (serve-only, requires game setup)', (
       ),
     )
     try {
-      await expect(
-        main(['download', '--experimental-zenith-standard-mods']),
-      ).rejects.toThrow('Unknown command: download')
+      await expect(main(['download', '--experimental-zenith-standard-mods'])).rejects.toThrow(
+        'Unknown command: download',
+      )
       expect(calls).toBe(0)
     } finally {
       fetchSpy.mockRestore()

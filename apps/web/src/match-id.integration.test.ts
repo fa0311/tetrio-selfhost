@@ -260,9 +260,7 @@ describe('room-scoped monotonic non-reused 13-bit game IDs (match-id)', () => {
     a.send(48, { mods: [], tutorial: true })
     const entered2 = a
       .commands()
-      .filter(
-        (p) => p.command === 63 && (p.data as any).player.userid !== RIVAL_BOT_USERID,
-      )
+      .filter((p) => p.command === 63 && (p.data as any).player.userid !== RIVAL_BOT_USERID)
       .at(-1)!.data as any
     expect(entered2.player.gameid).toBe(3)
     expect(entered2.player.options.gameid).toBe(3)

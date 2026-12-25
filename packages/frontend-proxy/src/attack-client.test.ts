@@ -22,7 +22,7 @@ const GUARDS = [
   'location.hostname!=="tetr.io"',
   'e.iom.IsLocal()',
   '!e.c.IsServer()',
-  'e.iom.replay._rollingTarget,w=r._ws',
+  '$dshR=e.iom.replay._rollingTarget,$dshW=$dshR._ws',
   'readyState===1',
   'new URL(',
   'host===location.host',
@@ -112,18 +112,47 @@ describe('patchSelfReportedAttackTap', () => {
     expect(brokenResult.code).toBe(broken)
   })
 
+  test('follows the minifier renames of the 20261220 client', () => {
+    // 20261220 swapped the amount and target names: `l(s)`, `const n of`,
+    // `_(s,n)`. The tap must report [target, amount, iid, ...] regardless.
+    const renamed =
+      'const z=function(e){const t=e.gsm;' +
+      'function l(s){if(!t.setoptions.hasgarbage)return;if(s<1)return;' +
+      'for(const n of e.tm.GetTargets()){const i=++t.interactionid;' +
+      'if(e.c.IsServer()){e.elm.emit("interaction")}else _(s,n)}}' +
+      '}'
+    const result = patchSelfReportedAttackTap(renamed)
+    expect(result.applied).toBe(true)
+    parseClean(result.code)
+    expect(result.code).toContain(
+      '["dsh-attack-v1",n,s,i,t.garbageacknowledgements.incoming[n]??0,t.lastoffensive.x,t.lastoffensive.y,e.esm.frame]',
+    )
+    // Engine, state, counter, and function names are free as well.
+    const other = renamed
+      .replaceAll('e.', 'E.')
+      .replace('function(e)', 'function(E)')
+      .replaceAll('t.', 'G.')
+      .replace('const t=', 'const G=')
+      .replace('function l(s)', 'function attack(s)')
+    const otherResult = patchSelfReportedAttackTap(other)
+    expect(otherResult.applied).toBe(true)
+    expect(otherResult.code).toContain(
+      '["dsh-attack-v1",n,s,i,G.garbageacknowledgements.incoming[n]??0',
+    )
+    expect(otherResult.code).toContain('E.iom.IsLocal()&&!E.c.IsServer()')
+  })
+
   test('rejects modified AST shapes without changing text', () => {
     const variants = [
       // Loop target renamed.
       FIXTURE.replace('e.tm.GetTargets()', 'e.tm.GetOther()'),
-      // Loop variable renamed.
+      // Loop variable renamed without the local tap following it.
       FIXTURE.replace('for(const s of e.tm.GetTargets())', 'for(const q of e.tm.GetTargets())'),
       // Counter without prefix increment.
       FIXTURE.replace('const i=++t.interactionid;', 'const i=t.interactionid;'),
       // Counter kind changed.
       FIXTURE.replace('const i=++t.interactionid;', 'let i=++t.interactionid;'),
-      // Enclosing function renamed / re-parameterized.
-      FIXTURE.replace('function l(n)', 'function q(n)'),
+      // Enclosing function re-parameterized without the local tap following it.
       FIXTURE.replace('function l(n)', 'function l(m)'),
       FIXTURE.replace('function l(n)', 'function l(n,m)'),
       // hasgarbage gate removed.

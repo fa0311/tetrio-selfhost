@@ -50,11 +50,15 @@ describe('custom room configuration', () => {
     expect(after.game.g).toBe(0.05)
     expect(after.game.nextcount).toBe(3)
     expect(after.match.ft).toBe(7)
-    expect(() => applyRoomConfigEntries(defaultRoomConfig(), [entry('options.nextcount', '7')])).toThrow()
+    expect(() =>
+      applyRoomConfigEntries(defaultRoomConfig(), [entry('options.nextcount', '7')]),
+    ).toThrow()
     expect(() =>
       applyRoomConfigEntries(defaultRoomConfig(), [entry('options.nextcount', '2.5')]),
     ).toThrow()
-    expect(() => applyRoomConfigEntries(defaultRoomConfig(), [entry('options.g', 'fast')])).toThrow()
+    expect(() =>
+      applyRoomConfigEntries(defaultRoomConfig(), [entry('options.g', 'fast')]),
+    ).toThrow()
     expect(() => applyRoomConfigEntries(defaultRoomConfig(), [entry('match.ft', '0')])).toThrow()
     expect(() => applyRoomConfigEntries(defaultRoomConfig(), [entry('match.gp', '-1')])).toThrow()
   })
@@ -75,7 +79,8 @@ describe('custom room configuration', () => {
 
   test('presets accept ids and display names, stored as display form', () => {
     expect(
-      applyRoomConfigEntries(defaultRoomConfig(), [entry('options.presets', 'tetra league')]).presets,
+      applyRoomConfigEntries(defaultRoomConfig(), [entry('options.presets', 'tetra league')])
+        .presets,
     ).toBe('TETRA LEAGUE')
     expect(
       applyRoomConfigEntries(defaultRoomConfig(), [entry('options.presets', 'CLASSIC')]).presets,
@@ -208,7 +213,9 @@ describe('custom room configuration', () => {
     }
     // Holes and oversized values are rejected.
     // eslint-disable-next-line no-sparse-arrays
-    expect(() => applyRoomConfigEntries(defaultRoomConfig(), [, entry('options.allow180', true)])).toThrow()
+    expect(() =>
+      applyRoomConfigEntries(defaultRoomConfig(), [, entry('options.allow180', true)]),
+    ).toThrow()
     expect(() =>
       applyRoomConfigEntries(defaultRoomConfig(), [entry('options.modename', 'x'.repeat(65))]),
     ).toThrow()

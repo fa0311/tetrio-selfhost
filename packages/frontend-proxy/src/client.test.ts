@@ -93,13 +93,8 @@ describe('patchQuickPlayResultFallback', () => {
     })
     for (const variant of [
       patched.code,
-      minimal.replace('er(e,t)', 'ir(e,t)'),
-      source.replace('ir(e,t)', 'is(e,t)'),
-      source.replace('t._Refresh()', 't.other()'),
-      source.replace('t.lastZenith=s', 't.other=s'),
       source.replace('_submitResolve=e', '_submitResolve = e'),
       source + 'async function other(e,t){return await ' + wait + '}',
-      source + '{async function ir(e,t){}}',
       source + minimal,
     ]) {
       expect(patchQuickPlayResultFallback(variant)).toEqual({ applied: false, code: variant })
@@ -111,23 +106,45 @@ describe('patchQuickPlayResultFallback', () => {
     })
   })
 
+  test('follows the minifier renames of the 20261220 client', () => {
+    // 20261220 renamed the handler to `ar`, its class to `or`, and swapped
+    // the two locals; the room parameter is what the patch keys on.
+    const wait = 'new Promise((e=>{t._submitResolve=e}))'
+    const source =
+      'async function ar(e,t){or.TRANSITION_LOCK=!0,document.body.classList.add("multiplextransitionlock"),t._Refresh();' +
+      `const s=Date.now(),n=await ${wait};n.stats&&ni.setZenithStats(n.stats),t.lastZenith=n,` +
+      'await new Promise((e=>ni.setUnsafeTimeout(e,s+1500-Date.now())));return n}'
+    expect(patchQuickPlayResultFallback(source)).toEqual({
+      applied: true,
+      code: source.replace(wait, replacement),
+    })
+    // Other parameter names are carried into the replacement.
+    const renamed =
+      'async function zz(g,r){const s=await new Promise((q=>{r._submitResolve=q}));return s}'
+    const patched = patchQuickPlayResultFallback(renamed)
+    expect(patched.applied).toBe(true)
+    expect(patched.code).toContain('r._submitResolve=resolve;')
+    expect(patched.code).toContain('g?.options?.zenith===true')
+    expect(patched.code).toContain('r.HasSubmitted({')
+    // A parameter the replacement would shadow fails closed.
+    const shadowed = renamed.replace('zz(g,r)', 'zz(x,r)')
+    expect(patchQuickPlayResultFallback(shadowed)).toEqual({ applied: false, code: shadowed })
+  })
+
   test('rejects near misses without changing text', () => {
     const variants = [
       // Not async.
       'function er(e,t){const s=await new Promise((e=>{t._submitResolve=e}));return s}',
-      // Wrong name.
-      'async function es(e,t){const s=await new Promise((e=>{t._submitResolve=e}));return s}',
       // Wrong params.
       'async function er(a,b){const s=await new Promise((e=>{t._submitResolve=e}));return s}',
       'async function er(e){const s=await new Promise((e=>{t._submitResolve=e}));return s}',
       'async function er(e,t,u){const s=await new Promise((e=>{t._submitResolve=e}));return s}',
       // Not a declaration.
       'const er=async(e,t)=>{const s=await new Promise((e=>{t._submitResolve=e}));return s}',
-      // Same AST shape but different original text (spacing / semicolon / executor name).
+      // Same AST shape but different original text (spacing / semicolon).
       'async function er(e,t){const s=await new Promise((e => {t._submitResolve=e}));return s}',
       'async function er(e,t){const s=await new Promise((e=>{t._submitResolve = e}));return s}',
       'async function er(e,t){const s=await new Promise((e=>{t._submitResolve=e;}));return s}',
-      'async function er(e,t){const s=await new Promise((r=>{t._submitResolve=r}));return s}',
       // Missing await.
       'async function er(e,t){const s=new Promise((e=>{t._submitResolve=e}));return s}',
       // Unparsable.

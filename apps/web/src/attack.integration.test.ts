@@ -151,7 +151,7 @@ describe('experimental self-reported attacks', () => {
     expect(cmd64s(plain.guest)).toHaveLength(0)
   })
 
-  test('custom solo and FFA run the garbage system without attack routing', () => {
+  test('custom solo runs the garbage system without attack routing; FFA routes it', () => {
     // 1-player custom room start.
     const soloServer = createRibbonServer({
       experimentalGameSetup: true,
@@ -181,10 +181,9 @@ describe('experimental self-reported attacks', () => {
     const ffaReady = peers[1]!.commands().find((p) => p.command === 51)!.data as any
     expect(ffaReady.players).toHaveLength(3)
     for (const player of ffaReady.players) expect(player.options.hasgarbage).toBe(true)
-    // No target unicasts and no report forwarding outside 1v1.
+    // The first replay of a free-for-all player gets a target as in 1v1.
     peers[0]!.sendRaw(hex(EMPTY_G1_HEX))
-    peers[0]!.send(58, report(2, 1))
-    for (const peer of peers) expect(peer.commands().filter((p) => p.command === 64)).toHaveLength(0)
+    expect(peers[0]!.commands().filter((p) => p.command === 64)).toHaveLength(1)
 
     // QP uses the multiplayer Zenith garbage HUD option; this does not
     // imply that the server simulates garbage exchange.
@@ -562,11 +561,8 @@ describe('experimental self-reported attacks', () => {
     expect(cmd64s(guest).length).toBe(base + 2)
   })
 
-  test('>=3 players disabled: no assignment and no garbage', () => {
-    const server = createRibbonServer({
-      experimentalGameSetup: true,
-      experimentalSelfReportedAttacks: true,
-    })
+  test('free-for-all: each player attacks the next living player', () => {
+    const server = createRibbonServer({ experimentalGameSetup: true })
     const a = client(server, HOST)
     const b = client(server, GUEST)
     const c = client(server, THIRD)
@@ -575,10 +571,39 @@ describe('experimental self-reported attacks', () => {
     b.send(129, room)
     c.send(129, room)
     a.send(132, null)
+    const targetsOf = (peer: ReturnType<typeof client>) =>
+      cmd64s(peer).flatMap((p) =>
+        (p.data as any).iges
+          .filter((ige: any) => ige.type === 'target')
+          .map((ige: any) => ige.data.targets),
+      )
+    const garbageOf = (peer: ReturnType<typeof client>) =>
+      cmd64s(peer).flatMap((p) => (p.data as any).iges.filter((ige: any) => ige.type !== 'target'))
     a.sendRaw(hex(EMPTY_G1_HEX))
-    expect(cmd64s(a).length).toBe(0)
+    b.sendRaw(hex(EMPTY_G2_HEX))
+    c.sendRaw(emptyReplay(3))
+    // One target each, in a ring: 1 -> 2 -> 3 -> 1.
+    expect(targetsOf(a)).toEqual([[2]])
+    expect(targetsOf(b)).toEqual([[3]])
+    expect(targetsOf(c)).toEqual([[1]])
+
+    // An attack reaches only the assigned target.
     a.send(58, report(2, 1))
-    expect(cmd64s(b).length).toBe(0)
+    expect(garbageOf(b)).toHaveLength(1)
+    expect(garbageOf(c)).toHaveLength(0)
+    a.send(58, report(3, 2))
+    expect(garbageOf(c)).toHaveLength(0)
+
+    // Player 2 tops out: player 1 is retargeted to player 3, the others keep
+    // their targets (re-sent), and the dead board receives nothing more.
+    b.sendRaw(hex('c70e0a0010000091c7060d50000020abcd'))
+    expect(targetsOf(a).at(-1)).toEqual([3])
+    expect(targetsOf(c).at(-1)).toEqual([1])
+    expect(targetsOf(b)).toEqual([[3]])
+    a.send(58, report(3, 3))
+    expect(garbageOf(c)).toHaveLength(1)
+    a.send(58, report(2, 4))
+    expect(garbageOf(b)).toHaveLength(1)
     expect(a.count(58)).toBe(0)
   })
 

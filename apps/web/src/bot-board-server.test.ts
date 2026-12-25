@@ -82,9 +82,9 @@ describe('bot-board server flag (serve-only, opt-in)', () => {
       ),
     )
     try {
-      await expect(
-        main(['download', '--experimental-bot-board']),
-      ).rejects.toThrow('Unknown command: download')
+      await expect(main(['download', '--experimental-bot-board'])).rejects.toThrow(
+        'Unknown command: download',
+      )
       expect(calls).toBe(0)
     } finally {
       fetchSpy.mockRestore()
