@@ -3,6 +3,7 @@ name: Publish container image
 on:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -25,6 +26,9 @@ jobs:
             --tag "$image:$GITHUB_SHA" \
             --tag "$image:latest" \
             .
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            docker tag "$image:$GITHUB_SHA" "$image:$GITHUB_REF_NAME"
+          fi
 
       - name: Publish to GitHub Packages
         env:
@@ -33,4 +37,8 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$image:$GITHUB_SHA"
-          docker push "$image:latest"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            docker push "$image:$GITHUB_REF_NAME"
+          else
+            docker push "$image:latest"
+          fi
